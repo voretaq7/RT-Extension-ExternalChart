@@ -1,0 +1,105 @@
+# %ExternalCharts for RT::Extension::ExternalChart.
+#
+# Copy to $RTHOME/etc/RT_SiteConfig.d/ExternalCharts.pm (RT reads every .pm
+# file there after RT_SiteConfig.pm) and restart RT.
+#
+# Each chart needs a dashboard component that draws it, e.g.
+# $RTHOME/local/html/Elements/ExternalReturnsTopSkus:
+#
+#   <& /Elements/ExternalChartBox, Chart => 'returns-top-skus',
+#      Title => loc('Returns: top SKUs by month'), Type => 'bar', Stacked => 1 &>
+#
+# and its name in $HomepageComponents.
+
+# A dropdown: which product lines. Each option's sql goes in place of
+# {division} in a chart's query. A variable, so charts can share it.
+my %division = (
+    label   => 'Division',
+    default => 'all',
+    options => [
+        all  => { label => 'All divisions', sql => '1=1' },
+        div1 => { label => 'Division 1',    sql => q{productline IN ('Widgets', 'Gadgets')} },
+        div2 => { label => 'Division 2',    sql => q{productline IN ('Sprockets', 'Cogs')} },
+    ],
+);
+
+Set( %ExternalCharts,
+
+    # Returns per month, stacked by rank: #1 is each month's SKU with the
+    # most returns, then #2 ..., and the "all others" rows on top in grey.
+    # Dashed lines at the average monthly total and its 90th percentile.
+    # Table returns(period text 'YYYY-MM', sku text, productline text,
+    # returns integer); the "division" dropdown picks product lines.
+    # period is a month, so the months containing Start and End are
+    # included. The SQL is PostgreSQL.
+    'returns-top-skus' => {
+        database    => 'sales',          # a name in %ExternalDatabases
+        labels      => 'period',
+        series      => 'sku',
+        value       => 'returns',
+        rank        => 1,
+        other       => qr/^AllOther/i,
+        other_label => 'All other SKUs',
+        cache       => 60,
+
+        # Only members of the RT group "Finance":
+        # allow => sub { RT::Extension::ExternalChart->InGroup( $_[0], 'Finance' ) },
+
+        filters => [ division => \%division ],
+
+        # Two placeholders: Start and End, as YYYY-MM-DD. {division}: the
+        # chosen division's SQL.
+        sql => q{
+            SELECT period, sku, SUM(returns) AS returns
+              FROM returns
+             WHERE period BETWEEN TO_CHAR(CAST(? AS date), 'YYYY-MM')
+                              AND TO_CHAR(CAST(? AS date), 'YYYY-MM')
+               AND {division}
+          GROUP BY period, sku
+          ORDER BY period, returns DESC
+        },
+
+        # Reference lines, label => line: the label is in the legend
+        # (click to hide/show), the line shows its value. "totals" are the
+        # stacked bars' heights. Colour: #RRGGBBAA, default #FF0000B3 (red,
+        # 70% opaque).
+        lines => [
+            'Monthly average' => { stat => 'mean', of => 'totals' },
+            '90th percentile' => { stat => 'p90',  of => 'totals', color => '#1F5FBFB3' },
+        ],
+    },
+
+    # Other layouts:
+    #
+    # One dataset per column (e.g. a line per measure):
+    #   labels => 'month',
+    #   values => [ { column => 'opened', label => 'Opened' },
+    #               { column => 'closed', label => 'Closed' } ],
+    #
+    # Two measures on different scales, the second on a value axis on the
+    # right (the box's Axes argument titles and formats each axis):
+    #   labels => 'month',
+    #   values => [ { column => 'shipments',  label => 'Shipments' },
+    #               { column => 'error_rate', label => 'Error rate', axis => 'right',
+    #                 color => '#E6550D' } ],
+    #
+    # Hover text for each point: with values, a text column per value column
+    # (each line's points show their own); with series, one for the chart
+    # (each segment shows its row's):
+    #   values => [ { column => 'shipments', label => 'Shipments', description => 'shipments_note' },
+    #               { column => 'errors',    label => 'Errors',    description => 'errors_note' } ],
+    #   series => 'sku', value => 'returns', rank => 1, description => 'sku_name',
+    #
+    # One dataset per distinct value of a column (e.g. stacked by region):
+    #   labels => 'month', series => 'region', value => 'total',
+    #
+    # Other lines:
+    #   'Limit'          => 250,                                  # fixed
+    #   'Target'         => { value => 250, hidden => 1 },        # starts switched off
+    #   'Median SKU'     => { stat => 'median', of => 'values' }, # every number on the chart
+    #   'Largest #1'     => { stat => 'max', of => '#1' },        # one dataset
+    #   'All-time mean'  => { sql => q{ SELECT AVG(t) FROM (SELECT SUM(returns) AS t
+    #                                     FROM returns GROUP BY period) months } },
+);
+
+1;

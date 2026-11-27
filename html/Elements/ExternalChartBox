@@ -1,0 +1,189 @@
+<%doc>
+/Elements/ExternalChartBox -- a dashboard box with a Chart.js chart of
+external data, and Start/End date fields that redraw it.
+
+Called by a small portlet component (one per chart, at your site, e.g.
+local/html/Elements/ExternalReturnsTopSkus), which says only which chart
+and how it looks:
+
+  <& /Elements/ExternalChartBox,
+      Chart         => 'returns-top-skus',        # a name in %ExternalCharts
+      Title         => loc('Returns: top SKUs by month'),
+      Type          => 'bar',                     # bar | line | pie | doughnut
+      Stacked       => 1,                         # bar/line: stack the datasets
+      Height        => 340,                       # px
+      NumberFormat  => { maximumFractionDigits => 0 },   # Intl.NumberFormat options
+      Refresh       => 0,                         # seconds; 0 = only when a date changes
+      SegmentLabels => 1,                         # bar: write each segment's name on it
+      Lines         => 1,                         # 0: reference lines start switched off
+      Filters       => { division => 'div1' },    # starting choice per filter; default: its default
+      ShowFilters   => 1,                         # 1 all | 0 none | [ 'division' ]: which dropdowns
+      Download      => 1,                         # 0: no TSV (spreadsheet) button
+      Axes          => {                          # bar/line: the value axes (optional)
+          left  => { Title => loc('Shipments') },
+          right => { Title => loc('Error rate'), NumberFormat => { style => 'unit', unit => 'percent' },
+                     Max => 5 },
+      },
+      # Start => '2026-01-01', End => '2026-06-30',   # optional; default: trailing year
+  &>
+
+No queries here: the first draw calls /Helpers/ExternalChartData as a
+component (no HTTP request); a date change or the Refresh button fetches
+the same helper as JSON and updates the chart in place. The Start and End
+fields show the dates the helper used, with RT's date picker. The chart
+itself is drawn by external-chart.js (ExternalChart.init).
+
+The chart's filters (see "filters" in RT::Extension::ExternalChart) are
+dropdowns next to the dates, starting on Filters' choice or the filter's
+default; changing one redraws the chart. A filter left out by ShowFilters
+has no dropdown and stays on that choice. A portlet per starting choice
+gives several boxes of the same chart (RT passes dashboard components no
+arguments).
+
+Datasets with "names" (the helper's rank layout) show the name of each
+segment in its tooltip, and with SegmentLabels => 1 on the bar itself
+where it fits, drawn over any reference lines. A dataset with "other" is
+drawn grey. The chart's reference lines (the Helper's "lines") are drawn
+as dashed lines in their colour, each with its value in an arrow tag on
+the value axis, on bar and line charts. Each line has a legend entry with its label; clicking it
+hides or shows the line. Lines => 0 starts them all hidden; otherwise a
+line's "hidden" setting decides.
+
+Axes: each value axis's Title (shown along it), NumberFormat (its scale
+numbers, tooltips and line tags; default the NumberFormat above),
+BeginAtZero (default 1), and Min/Max (fixed ends; default: fit the
+data). The right axis is drawn only when the chart has datasets with
+axis => 'right' (see RT::Extension::ExternalChart), and while at least
+one of them is shown; its gridlines are left out so the chart has one
+set (the left axis's). The two axes get the same number of steps, so
+the right axis's numbers sit on the left's gridlines (external-chart.js,
+alignTicks).
+
+The TSV button (Download => 0 leaves it out) downloads the chart's numbers
+as a table (the helper's Format=tsv, laid out like RT's own spreadsheet export), for the dates and filters in the
+box when it's clicked.
+
+The chart-wrapper/chart divs let RT include the chart in emailed
+dashboards ($EmailDashboardIncludeCharts); the email shows the default
+period.
+</%doc>
+<&| /Widgets/TitleBox, title => $Title, class => 'external-chart' &>
+<div class="external-chart-box" id="<% $id %>">
+  <form class="d-flex flex-wrap align-items-end gap-2 mb-2" id="<% $id %>-form" hx-boost="false">
+%   for my $f ( [ Start => loc('Start'), $data->{start} // $Start ], [ End => loc('End'), $data->{end} // $End ] ) {
+    <div>
+      <label class="form-label small mb-0" for="<% "$id-$f->[0]" %>"><% $f->[1] %></label>
+      <input type="text" class="datepicker form-control form-control-sm external-chart-date" name="<% $f->[0] %>" id="<% "$id-$f->[0]" %>" value="<% $f->[2] // '' %>" autocomplete="off" placeholder="YYYY-MM-DD" />
+    </div>
+%   }
+%   for my $f (@filters) {
+%       my $name = $f->{name};
+%       if ( $show->($name) ) {
+    <div>
+      <label class="form-label small mb-0" for="<% "$id-filter-$name" %>"><% loc( $f->{label} ) %></label>
+      <select class="form-select form-select-sm external-chart-filter" name="<% $name %>" id="<% "$id-filter-$name" %>">
+%           for my $o ( @{ $f->{options} } ) {
+        <option value="<% $o->{key} %>" <% $o->{key} eq $choice{$name} ? 'selected' : '' |n %>><% loc( $o->{label} ) %></option>
+%           }
+      </select>
+    </div>
+%       } else {
+    <input type="hidden" name="<% $name %>" value="<% $choice{$name} %>" />
+%       }
+%   }
+    <button type="submit" class="btn btn-sm btn-outline-secondary external-chart-refresh" title="<% loc('Refresh') %>" aria-label="<% loc('Refresh') %>">&#x21bb;</button>
+%   if ($Download) {
+    <a class="btn btn-sm btn-outline-secondary external-chart-download" id="<% $id %>-download" href="<% $download %>" title="<% loc('Download as a spreadsheet (TSV)') %>">TSV</a>
+%   }
+  </form>
+  <div class="alert alert-warning py-1 px-2 small mb-2 external-chart-error" id="<% $id %>-error" role="alert" <% $data->{error} ? '' : 'hidden' %>><% $data->{error} // '' %></div>
+  <div class="chart-wrapper"><div class="chart" style="position: relative; height: <% $Height %>px;">
+    <canvas id="<% $id %>-canvas"></canvas>
+  </div></div>
+</div>
+<script type="text/javascript">
+if (window.ExternalChart) ExternalChart.init(<% JSON(\%init) |n %>);
+</script>
+</&>
+<%ARGS>
+$Chart
+$Title        => ''
+$Type         => 'bar'
+$Stacked      => 0
+$Height       => 300
+$NumberFormat => {}
+$Refresh      => 0
+$SegmentLabels => 0
+$Lines        => 1
+$Filters      => {}
+$ShowFilters  => 1
+$Download     => 1
+$Axes         => {}
+$Start        => undef
+$End          => undef
+</%ARGS>
+<%INIT>
+$Type    = 'bar' unless $Type =~ /^(?:bar|line|pie|doughnut)$/;
+$Height  = 300 unless ( $Height // '' ) =~ /^\d+$/;
+$Refresh = 0 unless ( $Refresh // '' ) =~ /^\d+$/;
+$Refresh = 30 if $Refresh && $Refresh < 30;
+$NumberFormat = {} unless ref $NumberFormat eq 'HASH';
+$Filters      = {} unless ref $Filters eq 'HASH';
+$Axes         = {} unless ref $Axes eq 'HASH';
+
+# The value axes, for external-chart.js. Min/Max only when numbers.
+my %axes;
+for my $side (qw(left right)) {
+    my $a = ref $Axes->{$side} eq 'HASH' ? $Axes->{$side} : {};
+    $axes{$side} = {
+        title        => defined $a->{Title} ? "$a->{Title}" : '',
+        numberFormat => ref $a->{NumberFormat} eq 'HASH' ? $a->{NumberFormat} : $NumberFormat,
+        beginAtZero  => ( $a->{BeginAtZero} // 1 ) ? \1 : \0,
+        map { my $v = $a->{$_}; defined $v && Scalar::Util::looks_like_number($v) ? ( lc $_ => 0 + $v ) : () } qw(Min Max),
+    };
+}
+
+# The chart's filters, and each one's starting choice: Filters', else the
+# filter's default. A choice that isn't an option goes to the helper as
+# it is, which shows the error.
+my ( $def, $problem ) = RT::Extension::ExternalChart->Chart($Chart);
+my @filters = $def && !$problem ? RT::Extension::ExternalChart->Filters($def) : ();
+my %choice  = map { $_->{name} => $Filters->{ $_->{name} } // $_->{default} } @filters;
+my $show    = ref $ShowFilters eq 'ARRAY'
+    ? do { my %s = map { $_ => 1 } @$ShowFilters; sub { $s{ $_[0] } } }
+    : sub { $ShowFilters };
+
+# Unique per draw: the same box can be on a page twice, and is redrawn
+# when the dashboard reloads it.
+my $id = 'external-chart-' . CSSClass($Chart) . '-' . int( rand 1e9 );
+
+# First draw: call the helper as a component -- same queries, no HTTP.
+# Start/End only if the portlet gave them, so the helper's defaults apply.
+my $data = $m->comp( '/Helpers/ExternalChartData', Chart => $Chart, %choice,
+    ( defined $Start ? ( Start => $Start ) : () ), ( defined $End ? ( End => $End ) : () ) );
+
+# The TSV button: the first draw's dates and choices. external-chart.js
+# brings it up to date with the form when it's clicked.
+my $download = RT->Config->Get('WebPath') . '/Helpers/ExternalChartData?' . $m->comp(
+    '/Elements/QueryString', Chart => $Chart, Format => 'tsv', %choice,
+    Start => $data->{start} // $Start, End => $data->{end} // $End );
+
+my %init = (
+    id            => $id,
+    chart         => "$Chart",
+    type          => $Type,
+    stacked       => $Stacked ? \1 : \0,
+    refresh       => 0 + $Refresh,
+    segmentLabels => $SegmentLabels ? \1 : \0,
+    linesOff      => $Lines ? \0 : \1,
+    numberFormat  => $NumberFormat,
+    axes          => \%axes,
+    scheme        => RT->Config->Get( 'JSChartColorScheme', $session{CurrentUser} ) || 'brewer.Paired12',
+    data          => {
+        labels     => $data->{labels}     || [],
+        datasets   => $data->{datasets}   || [],
+        lines      => $data->{lines}      || [],
+    },
+    messages      => { unreadable => loc('Could not read the chart data. Reload the page and try again.') },
+);
+</%INIT>
