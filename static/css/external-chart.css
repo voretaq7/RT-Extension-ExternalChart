@@ -2,3 +2,7 @@
 .external-chart-loading .chart { opacity: .5; transition: opacity .2s; }
 .external-chart-box .external-chart-date { width: 8.5em; }
 .external-chart-box .external-chart-filter { width: auto; }
+.external-chart-box .external-chart-titles-toggle {     /* "Show Titles", under the chart */
+    display: flex; align-items: center; gap: .35em; padding-left: 0; margin-bottom: 0;
+}
+.external-chart-box .external-chart-titles-toggle .form-check-input { float: none; margin: 0; }

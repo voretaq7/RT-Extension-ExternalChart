@@ -87,6 +87,21 @@ C<Chart> argument) to its definition:
 
 =over
 
+=item title (optional)
+
+The chart's title, one line of text (at most 200 characters): the box's
+title unless its component passes C<Title>, and C<title> in the REST2 list.
+Like filter labels, it goes through RT's localization (C<loc>).
+
+=item notes (optional)
+
+What the chart shows, for programs that use it through REST2 (an AI agent
+through an MCP server, a script): what is measured and in what units,
+which date the period applies to, what the series and any "other" are,
+caveats such as a partial current month. Plain text, at most 2000
+characters, shown as written; the box doesn't show it. It is sent to
+every user who can see the chart.
+
 =item database (required)
 
 The name of the database in C<%ExternalDatabases>.
@@ -863,7 +878,7 @@ sub _LineProblem {
 }
 
 # A definition's first problem, or '' if none.
-my %KNOWN = map { $_ => 1 } qw(database sql labels values series value rank other other_label description lines filters allow cache);
+my %KNOWN = map { $_ => 1 } qw(title notes database sql labels values series value rank other other_label description lines filters allow cache);
 
 # The filters' problem, or ''. Checked after the lines, so the lines' SQL
 # can be searched for markers.
@@ -920,6 +935,10 @@ sub _Problem {
     for my $key (qw(database sql labels)) {
         return "no '$key'" unless defined $def->{$key} && length $def->{$key};
     }
+    return "'title' must be one line of text, at most 200 characters"
+        if defined $def->{title} && ( ref $def->{title} || !length $def->{title} || $def->{title} =~ /[\r\n]/ || length $def->{title} > 200 );
+    return "'notes' must be text, at most 2000 characters"
+        if defined $def->{notes} && ( ref $def->{notes} || length $def->{notes} > 2000 );
     my $databases = RT->Config->Get('ExternalDatabases');
     return "no database named '$def->{database}' in %ExternalDatabases"
         unless ref $databases eq 'HASH' && $databases->{ $def->{database} };
@@ -1012,7 +1031,7 @@ RT->Config->RegisterPluginConfig(
 Two REST 2.0 endpoints, found by REST2 itself (L<RT::REST2::Resource::ExternalCharts>,
 L<RT::REST2::Resource::ExternalChart>):
 
-    GET /REST/2.0/externalcharts                   the charts the user may see, with their filters
+    GET /REST/2.0/externalcharts                   the charts the user may see: title, notes, filters
     GET /REST/2.0/externalchart/NAME?Start=...&End=...&<filter>=<key>
                                                    a chart's data: L</Data>'s status and result
 

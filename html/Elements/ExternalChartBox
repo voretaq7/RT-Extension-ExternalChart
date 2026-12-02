@@ -8,7 +8,7 @@ and how it looks:
 
   <& /Elements/ExternalChartBox,
       Chart         => 'returns-top-skus',        # a name in %ExternalCharts
-      Title         => loc('Returns: top SKUs by month'),
+      Title         => loc('Returns: top SKUs by month'),   # default: the chart's title
       Type          => 'bar',                     # bar | line | pie | doughnut
       Stacked       => 1,                         # bar/line: stack the datasets
       Height        => 340,                       # px
@@ -19,6 +19,9 @@ and how it looks:
       Filters       => { division => 'div1' },    # starting choice per filter; default: its default
       ShowFilters   => 1,                         # 1 all | 0 none | [ 'division' ]: which dropdowns
       Download      => 1,                         # 0: no TSV (spreadsheet) button
+      Legend        => 'bottom',                  # top | bottom | left | right
+      CanvasTitle   => 0,                         # 1: the title and period drawn on the chart too
+      CanvasTitleToggle => 0,                     # 1: a "Show Titles" checkbox for them
       Axes          => {                          # bar/line: the value axes (optional)
           left  => { Title => loc('Shipments') },
           right => { Title => loc('Error rate'), NumberFormat => { style => 'unit', unit => 'percent' },
@@ -59,7 +62,19 @@ set (the left axis's). The two axes get the same number of steps, so
 the right axis's numbers sit on the left's gridlines (external-chart.js,
 alignTicks).
 
-The TSV button (Download => 0 leaves it out) downloads the chart's numbers
+CanvasTitle => 1 draws the box's title (Title, else the chart's "title")
+on the chart itself, with the period ("2025-12-01 to 2026-12-01", kept up
+to date as the dates change) under it; the box keeps its title too. The
+chart's area grows by the room they take, so the plot keeps the size it
+has without them. They are
+part of the chart's image in emailed dashboards. CanvasTitleToggle => 1
+adds a "Show Titles" checkbox under the chart, starting as CanvasTitle
+says, that shows or hides them without reloading the data.
+
+Legend places the chart's legend: top, bottom (the default), left or
+right (Chart.js's legend positions); anything else is bottom.
+
+The TSV button under the chart (Download => 0 leaves it out) downloads the chart's numbers
 as a table (the helper's Format=tsv, laid out like RT's own spreadsheet export), for the dates and filters in the
 box when it's clicked.
 
@@ -68,8 +83,8 @@ dashboards ($EmailDashboardIncludeCharts); the email shows the default
 period.
 </%doc>
 <&| /Widgets/TitleBox, title => $Title, class => 'external-chart' &>
-<div class="external-chart-box" id="<% $id %>">
-  <form class="d-flex flex-wrap align-items-end gap-2 mb-2" id="<% $id %>-form" hx-boost="false">
+<div class="external-chart-box" id="<% $id %>" hx-boost="false">
+  <form class="d-flex flex-wrap align-items-end gap-2 mb-2" id="<% $id %>-form">
 %   for my $f ( [ Start => loc('Start'), $data->{start} // $Start ], [ End => loc('End'), $data->{end} // $End ] ) {
     <div>
       <label class="form-label small mb-0" for="<% "$id-$f->[0]" %>"><% $f->[1] %></label>
@@ -92,14 +107,26 @@ period.
 %       }
 %   }
     <button type="submit" class="btn btn-sm btn-outline-secondary external-chart-refresh" title="<% loc('Refresh') %>" aria-label="<% loc('Refresh') %>">&#x21bb;</button>
-%   if ($Download) {
-    <a class="btn btn-sm btn-outline-secondary external-chart-download" id="<% $id %>-download" href="<% $download %>" title="<% loc('Download as a spreadsheet (TSV)') %>">TSV</a>
-%   }
   </form>
   <div class="alert alert-warning py-1 px-2 small mb-2 external-chart-error" id="<% $id %>-error" role="alert" <% $data->{error} ? '' : 'hidden' %>><% $data->{error} // '' %></div>
   <div class="chart-wrapper"><div class="chart" style="position: relative; height: <% $Height %>px;">
     <canvas id="<% $id %>-canvas"></canvas>
   </div></div>
+% if ( $CanvasTitleToggle || $Download ) {
+%# Under the chart, leaving the row above to the dates and filters; outside
+%# chart-wrapper, so never part of an emailed chart image.
+  <div class="d-flex flex-wrap justify-content-end align-items-center gap-3 mt-2 external-chart-footer">
+%   if ($CanvasTitleToggle) {
+    <div class="form-check external-chart-titles-toggle">
+      <input class="form-check-input" type="checkbox" id="<% $id %>-titles" <% $CanvasTitle ? 'checked' : '' |n %> />
+      <label class="form-check-label small" for="<% $id %>-titles"><% loc('Show Titles') %></label>
+    </div>
+%   }
+%   if ($Download) {
+    <a class="btn btn-sm btn-outline-secondary external-chart-download" id="<% $id %>-download" href="<% $download %>" title="<% loc('Download as a spreadsheet (TSV)') %>">TSV</a>
+%   }
+  </div>
+% }
 </div>
 <script type="text/javascript">
 if (window.ExternalChart) ExternalChart.init(<% JSON(\%init) |n %>);
@@ -107,7 +134,7 @@ if (window.ExternalChart) ExternalChart.init(<% JSON(\%init) |n %>);
 </&>
 <%ARGS>
 $Chart
-$Title        => ''
+$Title        => undef
 $Type         => 'bar'
 $Stacked      => 0
 $Height       => 300
@@ -118,12 +145,17 @@ $Lines        => 1
 $Filters      => {}
 $ShowFilters  => 1
 $Download     => 1
+$CanvasTitle  => 0
+$Legend       => 'bottom'
+$CanvasTitleToggle => 0
 $Axes         => {}
 $Start        => undef
 $End          => undef
 </%ARGS>
 <%INIT>
 $Type    = 'bar' unless $Type =~ /^(?:bar|line|pie|doughnut)$/;
+$Legend  = lc( $Legend // '' );
+$Legend  = 'bottom' unless $Legend =~ /^(?:top|bottom|left|right)$/;
 $Height  = 300 unless ( $Height // '' ) =~ /^\d+$/;
 $Refresh = 0 unless ( $Refresh // '' ) =~ /^\d+$/;
 $Refresh = 30 if $Refresh && $Refresh < 30;
@@ -148,6 +180,9 @@ for my $side (qw(left right)) {
 # it is, which shows the error.
 my ( $def, $problem ) = RT::Extension::ExternalChart->Chart($Chart);
 my @filters = $def && !$problem ? RT::Extension::ExternalChart->Filters($def) : ();
+
+# The box's title: the component's Title (even ''), else the chart's own.
+$Title = $def && !$problem && defined $def->{title} ? loc( $def->{title} ) : '' unless defined $Title;
 my %choice  = map { $_->{name} => $Filters->{ $_->{name} } // $_->{default} } @filters;
 my $show    = ref $ShowFilters eq 'ARRAY'
     ? do { my %s = map { $_ => 1 } @$ShowFilters; sub { $s{ $_[0] } } }
@@ -175,6 +210,7 @@ my %init = (
     stacked       => $Stacked ? \1 : \0,
     refresh       => 0 + $Refresh,
     segmentLabels => $SegmentLabels ? \1 : \0,
+    legend        => $Legend,
     linesOff      => $Lines ? \0 : \1,
     numberFormat  => $NumberFormat,
     axes          => \%axes,
@@ -186,4 +222,16 @@ my %init = (
     },
     messages      => { unreadable => loc('Could not read the chart data. Reload the page and try again.') },
 );
+
+# The canvas titles: only with CanvasTitle or its checkbox, so other boxes'
+# output is as before.
+if ( $CanvasTitle || $CanvasTitleToggle ) {
+    $init{titles} = {
+        text  => "$Title",
+        show  => $CanvasTitle ? \1 : \0,
+        start => $data->{start} // '',
+        end   => $data->{end} // '',
+    };
+    $init{messages}{period} = loc( '[_1] to [_2]', '%START%', '%END%' );
+}
 </%INIT>

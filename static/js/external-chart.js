@@ -4,7 +4,8 @@
  * /Elements/ExternalChartBox renders the box's HTML and calls
  *
  *   ExternalChart.init({ id, chart, type, stacked, height, refresh,
- *                        segmentLabels, linesOff, numberFormat, scheme, data, messages })
+ *                        segmentLabels, linesOff, numberFormat, scheme, data, messages,
+ *                        titles, legend })
  *
  * which draws the chart from data (the Helper's result, computed while the
  * page was built; its reference lines with chartjs-plugin-annotation) and
@@ -16,6 +17,17 @@
  * "descriptions" (the chart's description column) go in the tooltip under
  * each segment's or point's value. The TSV button gets the same query, with
  * Format=tsv, when it's clicked.
+ *
+ * titles (only with CanvasTitle or CanvasTitleToggle): { text, show,
+ * start, end } -- the chart's title and the period (as a subtitle, kept up
+ * to date on each redraw) drawn on the canvas while `show`. The chart's
+ * container grows by the room they take, so the plot keeps the size it has
+ * without them. The
+ * "Show Titles" checkbox (`<id>-titles`, under the chart) switches them
+ * without a reload.
+ *
+ * legend: the legend's position, top | bottom | left | right (default
+ * bottom).
  */
 (function () {
     'use strict';
@@ -318,7 +330,19 @@
         var canvas = document.getElementById(cfg.id + '-canvas');
         var form   = document.getElementById(cfg.id + '-form');
         var errBox = document.getElementById(cfg.id + '-error');
+        var titlesBox = document.getElementById(cfg.id + '-titles');
         if (!box || !canvas || typeof Chart === 'undefined') return;
+
+        // The canvas titles (CanvasTitle): the chart's title and the period.
+        // The container's own height (the box's Height) is the plot's; the
+        // titles' height is added to it while they're shown.
+        var titles     = cfg.titles || null;
+        var container  = canvas.parentNode;
+        var baseHeight = parseFloat(container.style.height) || container.offsetHeight;
+        var period     = titles ? { start: titles.start, end: titles.end } : {};
+        function periodText() {
+            return period.start && period.end ? cfg.messages.period.replace('%START%', period.start).replace('%END%', period.end) : '';
+        }
 
         var type  = cfg.type;
         var round = type === 'pie' || type === 'doughnut';
@@ -382,7 +406,41 @@
             chart.options.plugins.legend.display      = round || !single || lines.length > 0;
             if (!round) chart.options.scales.y1.display = data.datasets.some(function (ds) { return ds.yAxisID === 'y1'; }) ? 'auto' : false;
             chart.options.plugins.annotation.annotations = lineAnnotations(chart);
+            if (titles) {
+                if (data.start && data.end) period = { start: data.start, end: data.end };
+                chart.options.plugins.subtitle.text = periodText();
+            }
         }
+
+        // Show or hide the canvas titles, keeping the plot the size it has
+        // without them: lay the chart out at the box's Height without and
+        // with them, and grow the container by the difference. Measured,
+        // not computed from the fonts: the room the titles take depends on
+        // the rest of the layout (with nothing else above the plot, Chart.js
+        // keeps room for the top axis label, which the titles then use).
+        // Done again after each reload, as new data can change the axes.
+        // All in one task, so only the result is painted.
+        var titlesOn = false;
+        function plotHeight() { return chart.chartArea.bottom - chart.chartArea.top; }
+        function fitTitles() {
+            var p = chart.options.plugins, show = titlesOn;
+            container.style.height = baseHeight + 'px';
+            chart.resize();
+            p.title.display = p.subtitle.display = false;
+            chart.update('none');
+            if (show) {
+                var without = plotHeight();
+                p.title.display    = !!titles.text;
+                p.subtitle.display = !!periodText();
+                chart.update('none');
+                var extra = Math.ceil(without - plotHeight());    // whole pixels, as the canvas has
+                if (extra > 0) {
+                    container.style.height = (baseHeight + extra) + 'px';
+                    chart.resize();
+                }
+            }
+        }
+        function showTitles(on) { titlesOn = !!on; fitTitles(); }
 
         // Reference lines: a dashed line across the value axis per line,
         // in its colour (#RRGGBBAA, so partly transparent by default), with
@@ -420,6 +478,7 @@
         // a dataset's hides it as usual. (Not for pie/doughnut, whose
         // legend lists the slices.)
         var legendDefaults = Chart.defaults.plugins.legend;
+        var legendPosition = /^(?:top|bottom|left|right)$/.test(cfg.legend) ? cfg.legend : 'bottom';
         var legendLabels = round ? {} : {
             usePointStyle: true,
             pointStyleWidth: 40,      // a 40px box or line, like the default legend box
@@ -486,8 +545,11 @@
                 maintainAspectRatio: false,
                 plugins: {
                     colorschemes: { scheme: scheme },
-                    legend: round ? { display: true } : { display: true, labels: legendLabels, onClick: legendClick },
+                    legend: round ? { display: true, position: legendPosition }
+                                  : { display: true, position: legendPosition, labels: legendLabels, onClick: legendClick },
                     annotation: { annotations: {} },
+                    title:    { display: false, text: titles ? titles.text || '' : '' },
+                    subtitle: { display: false, text: '' },
                     tooltip: { callbacks: { label: function (ctx) {
                         var name = segmentName(ctx.dataset, ctx.dataIndex) || (round ? ctx.label : ctx.dataset.label);
                         return (name ? name + ': ' : '') + (round ? fmt : fmts[ctx.dataset.yAxisID] || fmt).format(value(ctx));
@@ -505,7 +567,8 @@
         });
         chart.$externalChart = { background: backgroundOf(canvas) };   // what the tags' text is judged against
         apply(chart, cfg.data);
-        chart.update('none');
+        if (titles) showTitles(titles.show);
+        else chart.update('none');
 
         function showError(msg) {
             errBox.textContent = msg || '';
@@ -560,7 +623,8 @@
                 });
                 showError('');
                 apply(chart, data);
-                chart.update();
+                // With titles shown, refit them to the new data (no animation then).
+                if (titlesOn) fitTitles(); else chart.update();
             }).catch(function (e) {
                 if (e.name !== 'AbortError') showError(e.message);
             }).finally(function () {
@@ -580,6 +644,8 @@
                 input.addEventListener('change.td', function () { load(); });
             });
         }
+
+        if (titlesBox && titles) titlesBox.addEventListener('change', function () { showTitles(titlesBox.checked); });
 
         // The TSV button downloads what the fields say now.
         var download = document.getElementById(cfg.id + '-download');

@@ -46,6 +46,9 @@ sub to_json {
         next if $def->{allow} && !$def->{allow}->( $cu->UserObj );
         push @charts, {
             name    => "$name",
+            # Only when set: the title localized like the filter labels, the notes as written.
+            ( defined $def->{title} ? ( title => $cu->loc( $def->{title} ) ) : () ),
+            ( defined $def->{notes} && length $def->{notes} ? ( notes => "$def->{notes}" ) : () ),
             filters => [
                 map {
                     my $f = $_;

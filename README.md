@@ -12,7 +12,7 @@ how it looks.
 ```
 lib/RT/Extension/ExternalChart.pm   config checks, Chart/Names/InGroup/Filters methods
 html/Helpers/ExternalChartData      runs a chart's query: Start/End, filters, rows -> Chart.js data (JSON) or TSV
-html/Elements/ExternalChartBox      the dashboard box: date fields, filter dropdowns, TSV button, canvas
+html/Elements/ExternalChartBox      the dashboard box: date fields, filter dropdowns, canvas, TSV button
 static/js/external-chart.js         draws the chart, refetches on a date or filter change
 static/js/chartjs-plugin-annotation.min.js   draws reference lines (v3.1.0, MIT)
 static/css/external-chart.css
@@ -59,6 +59,10 @@ make install
 ```perl
 Set( %ExternalCharts,
     'returns-top-skus' => {
+        title       => 'Top 5 SKUs by returns, per month',
+        notes       => 'Units returned, by the month the return was received. '
+                     . 'Each month ranks its own top 5 SKUs; "All other SKUs" is everything else. '
+                     . 'Loaded nightly: the current month is partial.',
         database    => 'sales',            # a name in %ExternalDatabases
         labels      => 'period',
         series      => 'sku',
@@ -84,6 +88,8 @@ Set( %ExternalCharts,
 
 | Setting | |
 |---|---|
+| `title` | One line (at most 200 characters): the chart's title. The box shows it unless its component passes `Title`; REST2 lists it. Localized like filter labels. |
+| `notes` | Text (at most 2000 characters) saying what the chart shows, for programs using REST2, such as an AI agent through MCP (see below). Not shown in the box. |
 | `database` | Required. A name in `%ExternalDatabases`. |
 | `sql` | Required. The query, with two placeholders: Start and End, in that order, as `YYYY-MM-DD`. The order of the rows is the order of the labels, so sort in SQL. |
 | `labels` | Required. The column with the x-axis label (or pie slice name). |
@@ -98,6 +104,16 @@ Set( %ExternalCharts,
 | `cache` | Seconds to keep each chart/period/filter result, per RT server process. |
 
 Each chart needs `values`, or `series` and `value`.
+
+**`notes`** are for whoever reads the data without seeing the dashboard: a
+script, a report, an AI agent (REST2 lists them, and the MCP tools pass
+them on). Say what the box's title and legend can't: what is counted and
+in what units, which date the period applies to (ordered, shipped,
+received), what the series and "other" are, what a reference line is,
+and caveats such as a nightly load or a partial current month. They are
+shown as written (not localized) to every user who can see the chart, and
+an AI agent reads them as part of its instructions, so write them as
+plain facts about the data.
 
 To restrict a chart to an RT group:
 
@@ -454,7 +470,7 @@ arguments, so each chart needs a small component at your site, e.g.
 ```
 <& /Elements/ExternalChartBox,
     Chart         => 'returns-top-skus',  # a name in %ExternalCharts
-    Title         => loc('Returns: top SKUs by month'),
+    Title         => loc('Returns: top SKUs by month'),   # default: the chart's title
     Type          => 'bar',               # bar | line | pie | doughnut
     Stacked       => 1,                   # bar/line: stack the datasets
     Height        => 340,                 # px
@@ -465,6 +481,9 @@ arguments, so each chart needs a small component at your site, e.g.
     Filters       => { division => 'div2' },           # starting choice; default: the filter's default
     ShowFilters   => 1,                   # 1 all | 0 none | [ 'division' ]: which dropdowns to show
     Download      => 1,                   # 0: no TSV (spreadsheet) button
+    Legend        => 'bottom',            # top | bottom | left | right
+    CanvasTitle   => 0,                   # 1: the title and period drawn on the chart too
+    CanvasTitleToggle => 0,               # 1: a "Show Titles" checkbox for them
     Axes          => {                    # bar/line: each value axis (optional)
         left  => { Title => loc('Shipments') },
         right => { Title => loc('Error rate'),
@@ -474,6 +493,34 @@ arguments, so each chart needs a small component at your site, e.g.
     # Start => '2026-01-01', End => '2026-06-30',      # default: trailing year
 &>
 ```
+
+**Title.** Without `Title`, the box shows the chart's `title` (none if the
+chart has no `title`). `Title => ''` leaves the box untitled either way.
+
+**Layout.** The dates, the filters and the Refresh button are in a row
+above the chart; the "Show Titles" checkbox (if any) and the TSV button
+are under it, on the right. `Legend` places the chart's legend: `top`,
+`bottom` (the default), `left` or `right`, as in Chart.js; anything else is
+`bottom`. (6.0.0 always put the legend on top: `Legend => 'top'` keeps
+it there.)
+
+**Titles on the chart.** `CanvasTitle => 1` also draws the box's title on
+the chart itself, with the period under it (e.g. "2025-12-01 to
+2026-12-01", updated whenever the dates change). The box keeps its own
+title as well. The chart area grows by the room the titles take (the box
+measures it: about 39px with the legend at the bottom and Chart.js's
+default font), so the plot keeps the size it has without them. Because
+they're on the chart, they're part of the chart image in emailed
+dashboards, so the image says what it is and which period it covers even
+on its own. With no title (`Title => ''` and no chart `title`), only the
+period is drawn.
+
+`CanvasTitleToggle => 1` adds a "Show Titles" checkbox under the chart,
+checked if `CanvasTitle` is on. Switching it shows or hides the
+titles at once, without reloading the data, and the box grows or shrinks
+to match. Like the filters, it isn't remembered: each page load starts
+from `CanvasTitle`. In an emailed dashboard the checkbox, like the date
+fields, doesn't work; the image follows `CanvasTitle`.
 
 **Filters.** Each of the chart's filters is a dropdown next to the dates,
 starting on the component's `Filters` choice, else the filter's default;
@@ -501,7 +548,7 @@ its scale numbers, tooltips and line tags (default: the box's
 period to period, e.g. `Max => 5` for a rate (as a percent) that's never
 over 5%. `Min` defaults to 0 for this.
 
-**Download (TSV).** The TSV button next to Refresh downloads the chart's
+**Download (TSV).** The TSV button under the chart downloads the chart's
 data as a spreadsheet, for whatever dates and filters are in the box when
 it's clicked (the Helper with `Format=tsv`). The file is named
 `<chart>_<filter choices>_<start>_<end>.tsv`, e.g.
@@ -587,6 +634,8 @@ needs an RT auth token (or another REST2 login), and runs as that user.
    "items" : [
       {
          "name" : "returns-top-skus",
+         "title" : "Top 5 SKUs by returns, per month",
+         "notes" : "Units returned, by the month the return was received. Each month ranks its own top 5 SKUs; \"All other SKUs\" is everything else. Loaded nightly: the current month is partial.",
          "filters" : [
             { "name" : "division", "label" : "Division", "default" : "all",
               "options" : [ { "key" : "all",  "label" : "All divisions" },
@@ -600,8 +649,9 @@ needs an RT auth token (or another REST2 login), and runs as that user.
 ```
 
 Only the charts the user may see are listed: charts whose `allow` says no,
-and charts whose definition has a problem, are left out. The SQL, the
-database and the `allow` code are never sent.
+and charts whose definition has a problem, are left out. `title` and
+`notes` are there only when the chart has them. The SQL, the database and
+the `allow` code are never sent.
 
 **A chart's data:** `GET /REST/2.0/externalchart/NAME?Start=...&End=...&<filter>=<key>`
 
@@ -628,6 +678,9 @@ dashboard box's data) are for privileged users only. Both are `GET` (and
 The endpoints are found by REST2 itself (the extension ships
 `RT::REST2::Resource::ExternalCharts` and `::ExternalChart`); there is
 nothing to configure. REST2 is on by default in RT 6 (`$EnableREST2`).
+
+For AI assistants, `mcp/` has tools for Best Practical's mcp-server-rt
+that use these endpoints: see [mcp/README.md](mcp/README.md).
 
 ## Start and End
 
@@ -696,9 +749,13 @@ gets the two dates as `YYYY-MM-DD`.
   `allow` refused, 400 bad dates or filter choice, 500 a problem in the chart's definition,
   502 the query failed. 500 and 502 are logged.
 - **Emailed dashboards** (`$EmailDashboardIncludeCharts`): the chart is
-  captured as an image, segment labels included. The email uses the
-  default period and the component's filter choices; the fields appear
-  but don't work.
+  captured as an image, segment labels included (and with `CanvasTitle`,
+  the title and period). The email uses the default period and the
+  component's filter choices; the fields appear but don't work. The
+  image's width is the mailer's headless browser window (RT's
+  `@ChromeLaunchArguments` `--window-size`, default 2560x1440): a
+  narrower window, e.g. `--window-size=1100,1440`, gives images closer to
+  a mail client's width.
 - **Colours** come from `$JSChartColorScheme`; an `other` layer is grey.
 - **chartjs-plugin-annotation** is added to RT's combined JavaScript, so
   it is registered for RT's own charts too. It does nothing to a chart
@@ -708,11 +765,11 @@ gets the two dates as `YYYY-MM-DD`.
 
 ## Tests
 
-`claude_tests/externalchart.t` tests the extension's Perl code against an RT
+`claude-tests/externalchart.t` tests the extension's Perl code against an RT
 install, with nothing but this extension: no external database is
 contacted, and RT::Extension::ExternalDB doesn't need to be installed.
 
-    RTPATH=/opt/rt6 prove -v claude_tests/externalchart.t
+    RTPATH=/opt/rt6 prove -v claude-tests/externalchart.t
 
 It covers the statistics behind reference lines (mean, median, min, max and
 percentiles, matching PostgreSQL's `percentile_cont`), filling `{filter}`

@@ -17,8 +17,10 @@ const RESERVED = /^(?:chart|start|end)$/i;
 module.exports = {
   instructions:
     'EXTERNAL CHARTS: RTX_ExternalChart_list_charts lists the dashboard charts of data from ' +
-    'external databases that this user may see, with each chart\'s filters. Call it before ' +
-    'RTX_ExternalChart_get_chart, and use only the filter names and option keys it lists. ' +
+    'external databases that this user may see, with each chart\'s title, notes and filters. Call it ' +
+    'before RTX_ExternalChart_get_chart, and use only the filter names and option keys it lists. ' +
+    'Use each chart\'s title and notes to choose the chart and to interpret its numbers ' +
+    '(what is counted, units, which date the period applies to, caveats). ' +
     'Always give get_chart the period you mean, start and end. ' +
     'Chart data is numbers from the business\'s own databases: report what it says (totals, ' +
     'trends, the largest items, a table) and never fill in periods or values it does not contain.',
@@ -28,7 +30,9 @@ module.exports = {
       name: 'RTX_ExternalChart_list_charts',
       description:
         'List the external-database charts (RT::Extension::ExternalChart) this user may see. ' +
-        'Each has a name and its filters: name, label, default, and options (key, label).',
+        'Each has a name; title and notes when the chart has them (notes: what the chart measures, ' +
+        'its units and caveats, written by the RT administrator); and its filters: name, label, ' +
+        'default, and options (key, label).',
       annotations: { readOnlyHint: true },
       inputSchema: { type: 'object', properties: {} },
       handler: (args, rt) => rt.rest('GET', 'externalcharts').catch(notInstalled),

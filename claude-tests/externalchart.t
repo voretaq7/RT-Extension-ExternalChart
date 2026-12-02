@@ -58,6 +58,10 @@ RT->Config->Set( LogToFile   => undef );
 
 RT::Init();
 
+# RT::Init puts installed plugins' lib/ first; keep this checkout's ahead of
+# an installed copy, for the modules REST2 loads later (its resources).
+unshift @INC, "$FindBin::Bin/../lib";
+
 # Capture RT's log
 our @LOG;
 {
@@ -194,6 +198,8 @@ subtest 'valid definitions' => sub {
     is problem( base( sql => 'SELECT {d}', filters => [ d => { label => 'D', default => 'x', options => [ x => { label => 'X', sql => '1=1' }, 'y-1.z' => { label => 'Y', sql => '1=0' } ] } ] ) ), '', 'filters';
     is problem( base( sql => 'SELECT 1', lines => [ L => { sql => 'SELECT {d}' } ], filters => [ d => { options => [ x => { label => 'X', sql => '1' } ] } ] ) ), '', "a filter used only in a line's SQL";
     is problem( base( allow => sub {1}, cache => 300 ) ), '', 'allow and cache';
+    is problem( base( title => 'T' x 200, notes => "Line one.\nLine [two]: ~50% of 'x'." . ( 'n' x 1950 ) ) ), '', 'title (200 characters) and notes (several lines, 2000 characters)';
+    is problem( base( notes => '' ) ), '', 'empty notes';
 };
 
 subtest 'every problem the check reports' => sub {
@@ -255,6 +261,12 @@ subtest 'every problem the check reports' => sub {
         [ "marker in a line's SQL",      base( lines => [ L => { sql => 'SELECT {zone}' } ] ), "the SQL has {zone}, but there is no filter 'zone'" ],
         [ 'allow not a sub',             base( allow => 'Admins' ),                     "'allow' must be a sub" ],
         [ 'cache not seconds',           base( cache => '5m' ),                         "'cache' must be a number of seconds" ],
+        [ 'title not text',              base( title => ['T'] ),                        "'title' must be one line of text, at most 200 characters" ],
+        [ 'title empty',                 base( title => '' ),                           "'title' must be one line of text, at most 200 characters" ],
+        [ 'title two lines',             base( title => "Top\nSKUs" ),                  "'title' must be one line of text, at most 200 characters" ],
+        [ 'title too long',              base( title => 'T' x 201 ),                    "'title' must be one line of text, at most 200 characters" ],
+        [ 'notes not text',              base( notes => { a => 1 } ),                   "'notes' must be text, at most 2000 characters" ],
+        [ 'notes too long',              base( notes => 'n' x 2001 ),                   "'notes' must be text, at most 2000 characters" ],
     );
     is problem( $_->[1] ), $_->[2], $_->[0] for @cases;
 };
@@ -277,7 +289,7 @@ subtest 'startup check (logged problems)' => sub {
     ok logged(qr/\[error\] External chart 'broken': no 'labels'/), 'a definition with a problem: error naming the chart and the problem';
     ok logged(qr/\[warning\] External chart 'odd': unknown setting 'colour'/), 'an unknown setting: warning';
     ok !logged(qr/External chart 'broken': unknown setting/), '... no warnings for a chart that already has an error';
-    $run->( good => base( cache => 60, allow => sub {1}, description => 'd', lines => [ A => 1 ], rank => 2, other => qr/x/ ) );
+    $run->( good => base( title => 'T', notes => 'N', cache => 60, allow => sub {1}, description => 'd', lines => [ A => 1 ], rank => 2, other => qr/x/ ) );
     is scalar @LOG, 0, 'every known setting: no warning' or diag explain \@LOG;
 
     # Not a hash (a config file that sets it as a list or a scalar): RT won't
@@ -343,6 +355,9 @@ my %CHARTS = (
     filtered => base( database => 'down', sql => 'SELECT {division}', filters => $DIVISION ),
     broken   => { database => 'sales', sql => 'SELECT 1' },                         # no 'labels'
     private  => base( database => 'down', allow => sub { $_[0]->Name eq $ALLOWED } ),
+    described => base( database => 'down', title => 'Returns per month',
+        notes => qq{Units returned, by the month received.\n"Other" is [everything] else; ~ the current month is partial.} ),
+    'bad-title' => base( database => 'down', title => "Two\nlines" ),
 );
 
 subtest 'Data and TSV: everything up to the query' => sub {
@@ -437,9 +452,14 @@ subtest 'REST2: /externalcharts and /externalchart/NAME' => sub {
     $ALLOWED = 'nobody';
     my ( $res, $j ) = $get->('/externalcharts');
     is $res->code, 200, 'GET /externalcharts: 200';
-    is_deeply [ sort map { $_->{name} } @{ $j->{items} } ], [ 'down', 'filtered' ],
-        '... the charts this user may see: not "broken" (a problem), not "private" (allow says no)';
-    is $j->{count}, 2, '... count';
+    is_deeply [ sort map { $_->{name} } @{ $j->{items} } ], [ 'described', 'down', 'filtered' ],
+        '... the charts this user may see: not "broken" or "bad-title" (a problem), not "private" (allow says no)';
+    is $j->{count}, 3, '... count';
+    my ($d) = grep { $_->{name} eq 'described' } @{ $j->{items} };
+    is_deeply [ sort keys %$d ], [ '_url', 'filters', 'name', 'notes', 'title' ], 'a chart with title and notes: both listed';
+    is $d->{title}, 'Returns per month', '... the title';
+    is $d->{notes}, qq{Units returned, by the month received.\n"Other" is [everything] else; ~ the current month is partial.},
+        '... the notes exactly as written (brackets and ~ not taken as localization syntax)';
     my ($f) = grep { $_->{name} eq 'filtered' } @{ $j->{items} };
     is_deeply $f->{filters}, [ { name => 'division', label => 'Division', default => 'all',
         options => [ { key => 'all', label => 'All divisions' }, { key => 'div1', label => 'Division 1' } ] } ],
@@ -447,7 +467,7 @@ subtest 'REST2: /externalcharts and /externalchart/NAME' => sub {
     like $f->{_url}, qr{/externalchart/filtered$}, '... and its URL';
     my $text = $res->decoded_content;
     ok $text !~ /SELECT|1=1|productline|dbi:|sqlite|database|allow/i, '... no SQL, database or allow code in the response';
-    is_deeply [ sort keys %$f ], [ '_url', 'filters', 'name' ], '... only name, filters and _url per chart';
+    is_deeply [ sort keys %$f ], [ '_url', 'filters', 'name' ], '... a chart without title or notes: only name, filters and _url';
 
     $ALLOWED = $user->Name;
     ( $res, $j ) = $get->('/externalcharts');
