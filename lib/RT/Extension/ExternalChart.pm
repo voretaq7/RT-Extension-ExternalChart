@@ -3,8 +3,9 @@ package RT::Extension::ExternalChart;
 use strict;
 use warnings;
 
-our $VERSION = '6.0.0';
+our $VERSION = '6.0.1';
 
+use DateTime ();
 use List::Util ();
 use Scalar::Util ();
 
@@ -445,6 +446,395 @@ sub Statistic {
     return $x[$low] + ( $x[$high] - $x[$low] ) * ( $pos - $low );
 }
 
+=head2 Data Chart => NAME, CurrentUser => USER [, Start => DATE, End => DATE, Filters => { NAME => KEY, ... }]
+
+Runs chart NAME's query for a period, as CurrentUser (an
+L<RT::CurrentUser>), and returns C<( STATUS, RESULT )>: an HTTP status code
+and the result as a hashref. This is what F</Helpers/ExternalChartData>
+returns, what the dashboard box draws, and what the REST2 endpoint
+C</externalchart/NAME> sends.
+
+Start and End: read with L<DateTime::Format::Natural> in the user's time
+zone, slashes month first (C<2026-01-15>, C<01/15/2026>, C<yesterday>,
+C<12 months ago>); not given (undef): the trailing year, today - 12 months
+.. today. Filters: for each of the chart's filters, an option's key (not
+given: the filter's default); other keys in the hash are ignored, so a
+request's parameters can be passed as they are.
+
+The result:
+
+    {
+      chart    => 'returns-top-skus',
+      start    => '2025-11-14', end => '2026-11-14',   # the dates used
+      filters  => { division => 'div1' },              # the choices used
+      labels   => [ '2025-12', '2026-01', ... ],       # x axis
+      datasets => [ { label => '#1', data => [ 77, 50, ... ], names => [ ... ],
+                      descriptions => [ ... ], axis => 'right', color => '...' }, ...
+                    { label => 'Other', data => [ ... ], names => [ ... ], other => 1 } ],
+      lines    => [ { label => 'Monthly average', value => 197, color => '#FF0000B3',
+                      hidden => 1, axis => 'right' }, ... ],
+    }
+
+C<names>, C<descriptions>, C<axis>, C<color>, C<other> and C<hidden> only
+where they apply. On an error, the status says which (404 unknown chart,
+403 C<allow> said no, 400 bad dates or filter choice, 500 the chart's
+definition has a problem, 502 the query failed; the last two are logged)
+and the result is C<< { error => MESSAGE, start, end, filters } >>.
+
+Results are cached as the chart's C<cache> says, per server process.
+
+=cut
+
+sub Data {
+    my ( $class, %args ) = @_;
+    my ( $code, $result ) = $class->_Data(%args);
+    return ( $code, _Public($result) );
+}
+
+=head2 TSV (same arguments as L</Data>)
+
+The chart's numbers as a tab-separated table, the way RT's own
+spreadsheet export writes it (with a UTF-8 byte order mark): returns
+C<( STATUS, TEXT, FILENAME )>; on an error, C<( STATUS, MESSAGE )>. One
+row per label; columns: the label column, then each dataset's numbers
+(after a column of segment names, where it has names), as the database
+returned them; a missing combination is an empty cell. Reference lines
+and descriptions are left out.
+
+=cut
+
+sub TSV {
+    my ( $class, %args ) = @_;
+    my ( $code, $result, $def ) = $class->_Data(%args);
+    return ( $code, $result->{error} ) if $code != 200;
+    my $chosen = $result->{filters} || {};
+    my $name = join '_', $result->{chart}, ( map { $chosen->{$_} } sort keys %$chosen ), $result->{start}, $result->{end};
+    $name =~ s/[^\w.-]+/-/g;
+    return ( 200, "\x{FEFF}" . _ToTSV( $def, $result ), "$name.tsv" );
+}
+
+# ---------------------------------------------------------------------------
+# Data: the query, the rows -> Chart.js data, the reference lines.
+
+my %CACHE;    # "chart\0start\0end\0filter choices" => [ expires, result ]
+
+# ( STATUS, RESULT with the internal _present and _raw, the definition )
+sub _Data {
+    my ( $class, %args ) = @_;
+    my $cu    = $args{CurrentUser} or die "RT::Extension::ExternalChart->Data needs a CurrentUser\n";
+    my $Chart = $args{Chart} // '';
+    my $loc   = sub { $cu->loc(@_) };
+
+    # The user's time zone (their preference, else $Timezone, else UTC) and
+    # today there. Defaults: the trailing year; from 29 February, a year back
+    # is 28 February.
+    my $tz    = RT::Date->new($cu)->Timezone('user');
+    my $today = DateTime->today( time_zone => $tz );
+    my $Start = $args{Start} // $today->clone->subtract( years => 1, end_of_month => 'limit' )->ymd;
+    my $End   = $args{End}   // $today->ymd;
+
+    my ( $start, $start_error ) = _ParseDate( $Start, $tz );
+    my ( $end,   $end_error )   = _ParseDate( $End,   $tz );
+
+    # Echoed in every result, errors included: the dates used, as
+    # YYYY-MM-DD, or what was given if it couldn't be read.
+    my %period = ( start => $start ? $start->ymd : "$Start", end => $end ? $end->ymd : "$End" );
+
+    my ( $def, $problem ) = $class->Chart($Chart);
+
+    # Filters: each one's chosen key (the request's, else the default) and
+    # the SQL of that option. Echoed in every result as "filters".
+    my $given = ref $args{Filters} eq 'HASH' ? $args{Filters} : {};
+    my ( %chosen, %fragment, $filter_error );
+    for my $f ( $def && !$problem ? $class->Filters($def) : () ) {
+        my $key = $given->{ $f->{name} };
+        $key = join ', ', @$key if ref $key eq 'ARRAY';    # given twice: not an option
+        $key = $f->{default} unless defined $key && length $key;
+        my ($option) = grep { $_->{key} eq $key } @{ $f->{options} };
+        $chosen{ $f->{name} } = "$key";
+        if ($option) {
+            $fragment{ $f->{name} } = $option->{sql};
+        }
+        else {
+            $filter_error //= $loc->( '[_1]: "[_2]" is not one of the choices.', $loc->( $f->{label} ), "$key" );
+        }
+    }
+    $period{filters} = \%chosen;
+
+    if ( !$def ) {
+        return ( 404, { error => $loc->( 'Unknown chart: [_1]', $Chart ), %period } );
+    }
+    if ($problem) {
+        RT->Logger->error("External chart '$Chart': $problem");
+        return ( 500, { error => $loc->( 'The chart [_1] is not set up correctly.', $Chart ), %period } );
+    }
+    if ( $def->{allow} && !$def->{allow}->( $cu->UserObj ) ) {
+        return ( 403, { error => $loc->('Permission Denied'), %period } );
+    }
+    if ( !$start || !$end ) {
+        my ( $name, $value, $why ) = $start ? ( $loc->('End'), $End, $end_error ) : ( $loc->('Start'), $Start, $start_error );
+        RT->Logger->debug("ExternalChartData $Chart: $name: $why");
+        return ( 400, { error => $loc->( '[_1]: "[_2]" is not a date.', $name, $value ), %period } );
+    }
+    if ( $start > $end ) {
+        return ( 400, { error => $loc->('Start must not be after End.'), %period } );
+    }
+    if ($filter_error) {
+        return ( 400, { error => $filter_error, %period } );
+    }
+
+    my $key = join "\0", $Chart, $period{start}, $period{end}, map {"$_=$chosen{$_}"} sort keys %chosen;
+    if ( $def->{cache} && $CACHE{$key} && $CACHE{$key}[0] > time ) {
+        return ( 200, $CACHE{$key}[1], $def );
+    }
+
+    # The connection is managed by RT::Extension::ExternalDB: one per server
+    # process, checked once per request, reopened if dropped.
+    my $dbh  = eval { RT::Extension::ExternalDB->dbh( $def->{database} ) };
+    my $sql  = $class->FillSQL( $def->{sql}, \%fragment );
+    my $rows = $dbh && eval { $dbh->selectall_arrayref( $sql, { Slice => {} }, $period{start}, $period{end} ) };
+    unless ( ref $rows eq 'ARRAY' ) {
+        RT->Logger->error( "ExternalChartData $Chart: " . ( $@ || 'no rows returned' ) );
+        return ( 502, { error => $loc->('Could not load the chart data.'), %period } );
+    }
+    my $result = { chart => $Chart, %period, %{ _ToChart( $def, $rows, $loc ) } };
+    $result->{lines} = _ToLines( $def, $result, $dbh, \%fragment, $loc, $period{start}, $period{end} );
+    $CACHE{$key} = [ time + $def->{cache}, $result ] if $def->{cache};
+    return ( 200, $result, $def );
+}
+
+# Start/End -> ( DateTime (the day) ), or ( undef, the parser's error ).
+# Relative dates ("yesterday") are relative to the user's today. Dates with
+# slashes are month first (US): 01/02/2026 is 2 January.
+sub _ParseDate {
+    my ( $value, $tz ) = @_;
+    require DateTime::Format::Natural;
+    my $parser = DateTime::Format::Natural->new( time_zone => $tz, format => 'm/d/y' );
+    my $dt     = $parser->parse_datetime( $value // '' );
+    return $parser->success ? ( $dt->truncate( to => 'day' ) ) : ( undef, $parser->error );
+}
+
+# Rows (arrayref of hashrefs) -> { labels, datasets }. Each dataset also
+# gets, for each label:
+#   _present  whether the number came from the rows (1) or is a 0 filled in
+#             for a missing combination (0). Used by the lines and the TSV.
+#   _raw      the number as the database returned it (e.g. "12.50"; undef
+#             for NULL), or the sum when several rows were added up. For
+#             the TSV.
+# Both are removed before the result goes out (_Public).
+
+# A cell several rows may add up to: [ sum, raw value, rows, descriptions ].
+# The descriptions are the rows' "description" column values, each
+# different non-blank one once, in row order.
+sub _Add {
+    my ( $cell, $v, $d ) = @_;
+    $cell->[0] += $v // 0;
+    $cell->[1] = $v;
+    $cell->[2]++;
+    push @{ $cell->[3] }, $d if defined $d && $d =~ /\S/ && !grep { $_ eq $d } @{ $cell->[3] || [] };
+}
+sub _Raw { my ($cell) = @_; $cell ? ( $cell->[2] == 1 ? $cell->[1] : $cell->[0] ) : undef }
+# A cell's description: its descriptions one per line, '' if none.
+sub _Described { my ($cell) = @_; join "\n", @{ ( $cell && $cell->[3] ) || [] } }
+
+sub _ToChart {
+    my ( $def, $rows, $loc ) = @_;
+    my $label_col = $def->{labels};
+    my $desc_col  = $def->{description};
+    # The row's description, if the chart has a description column.
+    my $desc_of = sub { defined $desc_col ? $_[0]->{$desc_col} : undef };
+
+    my ( @labels, %seen_label );
+    for my $row (@$rows) {
+        my $l = $row->{$label_col} // '';
+        push @labels, $l unless $seen_label{$l}++;
+    }
+
+    my @datasets;
+    if ( $def->{series} && $def->{rank} ) {
+        # Per label: the series values largest first, and the "other" rows.
+        my ( %ranked, %other, %other_name );
+        for my $row (@$rows) {
+            my $l = $row->{$label_col} // '';
+            my $s = $row->{ $def->{series} } // '';
+            my $v = $row->{ $def->{value} };
+            if ( $def->{other} && $s =~ $def->{other} ) {
+                _Add( $other{$l} ||= [], $v );
+                $other_name{$l} //= $s;
+            }
+            else {
+                push @{ $ranked{$l} }, [ $s, $v, $desc_of->($row) ];
+            }
+        }
+        my $depth = 0;
+        for my $l (@labels) {
+            my $list = $ranked{$l} ||= [];
+            @$list = sort { ( $b->[1] // 0 ) <=> ( $a->[1] // 0 ) } @$list;    # stable: ties keep row order
+            $depth = @$list if @$list > $depth;
+        }
+        for my $i ( 0 .. $depth - 1 ) {
+            push @datasets, {
+                label    => $loc->( '#[_1]', $i + 1 ),
+                data     => [ map { 0 + ( $ranked{$_}[$i] ? $ranked{$_}[$i][1] // 0 : 0 ) } @labels ],
+                names    => [ map { $ranked{$_}[$i] ? "$ranked{$_}[$i][0]" : '' } @labels ],
+                _present => [ map { $ranked{$_}[$i] ? 1 : 0 } @labels ],
+                _raw     => [ map { $ranked{$_}[$i] ? $ranked{$_}[$i][1] : undef } @labels ],
+                ( defined $desc_col
+                  ? ( descriptions => [ map {
+                        my $d = $ranked{$_}[$i] ? $ranked{$_}[$i][2] : undef;
+                        defined $d && $d =~ /\S/ ? "$d" : '' } @labels ] )
+                  : () ),
+            };
+        }
+        if (%other) {
+            push @datasets, {
+                label => $loc->( $def->{other_label} // 'Other' ),
+                data  => [ map { 0 + ( $other{$_} ? $other{$_}[0] : 0 ) } @labels ],
+                names => [ map { "" . ( $other_name{$_} // '' ) } @labels ],
+                other => \1,
+                _present => [ map { exists $other{$_} ? 1 : 0 } @labels ],
+                _raw     => [ map { _Raw( $other{$_} ) } @labels ],
+            };
+        }
+    }
+    elsif ( my $series = $def->{series} ) {
+        my ( @names, %seen, %sum );
+        for my $row (@$rows) {
+            my $s = $row->{$series} // '';
+            push @names, $s unless $seen{$s}++;
+            _Add( $sum{$s}{ $row->{$label_col} // '' } ||= [], $row->{ $def->{value} }, $desc_of->($row) );
+        }
+        @datasets = map {
+            my $s = $_;
+            {
+                label    => "$s",
+                data     => [ map { 0 + ( $sum{$s}{$_} ? $sum{$s}{$_}[0] : 0 ) } @labels ],
+                _present => [ map { exists $sum{$s}{$_} ? 1 : 0 } @labels ],
+                _raw     => [ map { _Raw( $sum{$s}{$_} ) } @labels ],
+                ( defined $desc_col ? ( descriptions => [ map { _Described( $sum{$s}{$_} ) } @labels ] ) : () ),
+            }
+        } @names;
+    }
+    else {
+        my %sum;
+        for my $row (@$rows) {
+            # Each column's text from its own paired column (its "description").
+            for my $v ( @{ $def->{values} } ) {
+                _Add( $sum{ $row->{$label_col} // '' }{ $v->{column} } ||= [], $row->{ $v->{column} },
+                      defined $v->{description} ? $row->{ $v->{description} } : undef );
+            }
+        }
+        @datasets = map {
+            my $v = $_;
+            {
+                label    => "$v->{label}",
+                data     => [ map { 0 + $sum{$_}{ $v->{column} }[0] } @labels ],
+                _present => [ map {1} @labels ],
+                _raw     => [ map { _Raw( $sum{$_}{ $v->{column} } ) } @labels ],
+                ( defined $v->{description} ? ( descriptions => [ map { _Described( $sum{$_}{ $v->{column} } ) } @labels ] ) : () ),
+                ( ( $v->{axis} // '' ) eq 'right' ? ( axis => 'right' ) : () ),
+                ( defined $v->{color} ? ( color => "$v->{color}" ) : () ),
+            }
+        } @{ $def->{values} };
+    }
+
+    # "$_" / 0 + ...: labels go out as JSON strings and data as numbers
+    # (DBI returns numbers as strings).
+    return { labels => [ map {"$_"} @labels ], datasets => \@datasets };
+}
+
+# The chart's reference lines -> [ { label, value, color }, ... ], in the
+# order configured. Lines without a value are left out.
+sub _ToLines {
+    my ( $def, $chart, $dbh, $fragments, $loc, @period ) = @_;
+    my ( $labels, $datasets ) = @{$chart}{qw(labels datasets)};
+
+    # The numbers a statistic is taken over.
+    my $numbers = sub {
+        my ($of) = @_;
+        if ( $of eq 'totals' ) {
+            return map { my $i = $_; List::Util::sum0( map { $_->{data}[$i] } @$datasets ) } 0 .. $#$labels;
+        }
+        my @sets = $of eq 'values' ? @$datasets : grep { $_->{label} eq $of } @$datasets;
+        RT->Logger->warning("External chart '$chart->{chart}': lines: no dataset labelled '$of'")
+            unless @sets || $of eq 'values';
+        return map {
+            my $ds = $_;
+            map { $ds->{_present}[$_] ? $ds->{data}[$_] : () } 0 .. $#$labels
+        } @sets;
+    };
+
+    my @lines;
+    for my $line ( __PACKAGE__->Lines($def) ) {
+        my $value;
+        if ( defined $line->{value} ) {
+            $value = $line->{value};
+        }
+        elsif ( defined $line->{stat} ) {
+            $value = __PACKAGE__->Statistic( $line->{stat}, $numbers->( $line->{of} ) );
+        }
+        else {
+            # Bind Start and End to as many placeholders as the query has.
+            $value = eval {
+                my $sth = $dbh->prepare( __PACKAGE__->FillSQL( $line->{sql}, $fragments ) );
+                $sth->execute( @period[ 0 .. $sth->{NUM_OF_PARAMS} - 1 ] );
+                my ($v) = $sth->fetchrow_array;
+                $sth->finish;
+                $v;
+            };
+            RT->Logger->error("External chart '$chart->{chart}': line '$line->{label}': $@") if $@;
+        }
+        next unless defined $value && Scalar::Util::looks_like_number($value);
+        push @lines, { label => $loc->( $line->{label} ), value => 0 + $value, color => $line->{color},
+                       ( $line->{hidden} ? ( hidden => \1 ) : () ),
+                       ( $line->{axis} eq 'right' ? ( axis => 'right' ) : () ) };
+    }
+    return \@lines;
+}
+
+# TSV, the way RT's own export (/Elements/TSVExport) writes it: tabs
+# between fields, no quoting, tabs in a value as four spaces, line breaks
+# as a space, and a space in front of text starting with - + = @ " so a
+# spreadsheet takes it as text, not a formula. Numbers are left alone (a
+# negative number stays a number).
+sub _TSVField {
+    my ($v) = @_;
+    return '' unless defined $v;
+    return $v if Scalar::Util::looks_like_number($v) && $v !~ /^\s|\s$/;
+    $v =~ s/(?:\n|\r)+/ /g;
+    $v =~ s/\t/    /g;
+    $v =~ s/^(?=-|\+|=|\@|")/ /;
+    return $v;
+}
+sub _TSVRow { join( "\t", map { _TSVField($_) } @_ ) . "\n" }
+
+# The result (with _present and _raw) -> TSV text.
+sub _ToTSV {
+    my ( $def, $result ) = @_;
+    my ( $labels, $datasets ) = @{$result}{qw(labels datasets)};
+    my @columns = ( [ $def->{labels}, $labels ] );
+    for my $ds (@$datasets) {
+        my $present = $ds->{_present};
+        push @columns, [ "$ds->{label} " . ( $def->{series} // '' ),
+                         [ map { $present->[$_] ? $ds->{names}[$_] : undef } 0 .. $#$labels ] ]
+            if $ds->{names} && !$ds->{other};
+        push @columns, [ $ds->{label}, [ map { $present->[$_] ? $ds->{_raw}[$_] : undef } 0 .. $#$labels ] ];
+    }
+    my $tsv = _TSVRow( map { $_->[0] } @columns );
+    for my $i ( 0 .. $#$labels ) {
+        $tsv .= _TSVRow( map { $_->[1][$i] } @columns );
+    }
+    return $tsv;
+}
+
+# The result without the internal _present and _raw: what goes out as JSON
+# or to the box.
+sub _Public {
+    my ($result) = @_;
+    return $result unless $result->{datasets};
+    return { %$result, datasets => [ map { my %d = %$_; delete @d{qw(_present _raw)}; \%d } @{ $result->{datasets} } ] };
+}
+
 # A line's problem, or ''.
 sub _LineProblem {
     my ($line) = @_;
@@ -616,6 +1006,18 @@ RT->Config->RegisterPluginConfig(
         },
     },
 );
+
+=head1 REST2
+
+Two REST 2.0 endpoints, found by REST2 itself (L<RT::REST2::Resource::ExternalCharts>,
+L<RT::REST2::Resource::ExternalChart>):
+
+    GET /REST/2.0/externalcharts                   the charts the user may see, with their filters
+    GET /REST/2.0/externalchart/NAME?Start=...&End=...&<filter>=<key>
+                                                   a chart's data: L</Data>'s status and result
+
+Both run as the REST2 user and refuse unprivileged users (403), as RT's
+F</Helpers/> do. See README.md.
 
 =head1 AUTHOR
 

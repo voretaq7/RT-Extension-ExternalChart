@@ -567,6 +567,68 @@ directory, so that reinstalling the extension doesn't touch them.
 JavaScript and CSS (`RT->AddJavaScript`, `RT->AddStyleSheets`), so the
 browser loads them once rather than once per box.
 
+The Helper itself is thin: the work (dates, filters, `allow`, the cache,
+the query, the rows turned into datasets, the reference lines, the TSV) is
+done by `RT::Extension::ExternalChart->Data` and `->TSV`, which the REST2
+endpoints below use too. The Helper adds the web side: the HTTP status,
+the content type and the download.
+
+## REST2 API
+
+The charts' data is also available from RT's REST 2.0 API, for scripts and
+other programs (an MCP server, a reporting tool). Like any REST2 call, it
+needs an RT auth token (or another REST2 login), and runs as that user.
+
+**The charts:** `GET /REST/2.0/externalcharts`
+
+```json
+{
+   "count" : 1,
+   "items" : [
+      {
+         "name" : "returns-top-skus",
+         "filters" : [
+            { "name" : "division", "label" : "Division", "default" : "all",
+              "options" : [ { "key" : "all",  "label" : "All divisions" },
+                            { "key" : "div1", "label" : "Division 1" },
+                            { "key" : "div2", "label" : "Division 2" } ] }
+         ],
+         "_url" : "https://rt.example.com/REST/2.0/externalchart/returns-top-skus"
+      }
+   ]
+}
+```
+
+Only the charts the user may see are listed: charts whose `allow` says no,
+and charts whose definition has a problem, are left out. The SQL, the
+database and the `allow` code are never sent.
+
+**A chart's data:** `GET /REST/2.0/externalchart/NAME?Start=...&End=...&<filter>=<key>`
+
+The same JSON the dashboard box gets from the Helper: `chart`, `start`,
+`end`, `filters`, `labels`, `datasets`, `lines` (see "How it works" and
+`RT::Extension::ExternalChart->Data`). `Start`, `End` and the filters work
+as in the box: not given, the trailing year and each filter's default.
+
+```
+curl -H 'Authorization: token 1-14-0123456789abcdef' \
+  'https://rt.example.com/REST/2.0/externalchart/returns-top-skus?Start=2026-01-01&End=2026-06-30&division=div1'
+```
+
+Errors have the Helper's status codes (404 unknown chart, 403 `allow`
+refused, 400 bad dates or filter choice, 500 a problem in the chart's
+definition, 502 the query failed) and its body, `{"error": ..., "start":
+..., "end": ..., "filters": ...}`, plus `"message"` (the same text), as
+REST2's own errors have it.
+
+Unprivileged users get 403 from both, as RT's `/Helpers/` (and so the
+dashboard box's data) are for privileged users only. Both are `GET` (and
+`HEAD`) only. There is no TSV download through REST2.
+
+The endpoints are found by REST2 itself (the extension ships
+`RT::REST2::Resource::ExternalCharts` and `::ExternalChart`); there is
+nothing to configure. REST2 is on by default in RT 6 (`$EnableREST2`).
+
 ## Start and End
 
 `Start` and `End` are arguments of the Helper, with the trailing year
@@ -609,6 +671,10 @@ gets the two dates as `YYYY-MM-DD`.
 - The TSV download is the same data as the JSON, under the same checks
   (`allow`, dates, filters). Text from the database that a spreadsheet
   would take for a formula gets a leading space, as in RT's own export.
+- The REST2 endpoints run the same code under the same checks, as the
+  token's user, and refuse unprivileged users as the Helper does. For a
+  program, use a token of a dedicated RT user that can see only the
+  charts it needs (`allow`).
 - Use a read-only database user (and `ReadOnly => 1` in
   `%ExternalDatabases`).
 - RT checks requests for cross-site forgery. The box's `fetch()` comes
@@ -639,6 +705,31 @@ gets the two dates as `YYYY-MM-DD`.
   without annotations.
 - **Cache.** Per RT server process and per Start/End and filter choice. For slow queries
   shared by many users, use a shared cache instead.
+
+## Tests
+
+`claude_tests/externalchart.t` tests the extension's Perl code against an RT
+install, with nothing but this extension: no external database is
+contacted, and RT::Extension::ExternalDB doesn't need to be installed.
+
+    RTPATH=/opt/rt6 prove -v claude_tests/externalchart.t
+
+It covers the statistics behind reference lines (mean, median, min, max and
+percentiles, matching PostgreSQL's `percentile_cont`), filling `{filter}`
+markers, how filters and lines are read from a definition (defaults, order,
+colours, axes), `Chart` and `Names`, every problem the configuration check
+reports, what the startup check logs, `InGroup`, `Data` and `TSV` up to
+the query (default and relative dates in the user's time zone, filter
+choices, `allow`, every error status, a database that can't be opened),
+and the REST2 endpoints through REST2's own PSGI app with an auth token
+(the list, every error status, `allow`, unprivileged users, no token,
+methods). It creates a few users, groups and auth tokens (named
+"ExternalChart test ...") in RT's database and disables or deletes them
+afterwards, so run it against a test RT.
+
+A chart's data from a real database needs RT::Extension::ExternalDB and a
+database, so that isn't tested here: RT-Extension-ExternalChart's example
+package has browser and REST2 tests with an example PostgreSQL database.
 
 # AI
 
