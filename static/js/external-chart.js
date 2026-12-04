@@ -392,6 +392,10 @@
             var n = 0;
             data.datasets.forEach(function (ds) {
                 if (!round) ds.yAxisID = axisOf(ds);
+                // A stacked chart's "other" dataset at the bottom of every
+                // stack, under the ranks, whatever its size (Chart.js stacks
+                // by "order", lowest first; the legend keeps its own order).
+                if (!round && cfg.stacked && ds.other) ds.order = -1;
                 if (own) {
                     ds.backgroundColor = ds.borderColor = ds.color || (ds.other ? '#c8c8c8' : palette[n++ % (palette.length || 1)]);
                     return;
@@ -483,7 +487,9 @@
             usePointStyle: true,
             pointStyleWidth: 40,      // a 40px box or line, like the default legend box
             generateLabels: function (c) {
-                var items = legendDefaults.labels.generateLabels(c);
+                // In dataset order (#1, #2, ..., the "other" last), not
+                // the stacking order, which puts "other" first.
+                var items = legendDefaults.labels.generateLabels(c).sort(function (a, b) { return a.datasetIndex - b.datasetIndex; });
                 // One dataset coloured bar by bar: no entry for it (there
                 // was no legend at all before lines), only the lines.
                 if (c.data.datasets.length === 1 && type !== 'line') items = [];

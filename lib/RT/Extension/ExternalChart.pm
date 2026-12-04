@@ -3,7 +3,7 @@ package RT::Extension::ExternalChart;
 use strict;
 use warnings;
 
-our $VERSION = '6.0.1';
+our $VERSION = '6.0.2';
 
 use DateTime ();
 use List::Util ();
@@ -159,8 +159,17 @@ in the tooltip). For "top N per period" rows, where the names differ
 between periods.
 
 With C<rank>, C<< other => qr/.../ >> moves series values matching the
-pattern into a last, grey dataset that isn't ranked, labelled
-C<other_label> (default "Other").
+pattern into a last, grey dataset that isn't ranked. Its legend label and
+tooltip name are C<other_label> if set (localized); otherwise both are
+the matching row's series value, like any series value (the legend shows
+the first matching row's). Without C<other_label> the pattern should
+match one row per label with the same value in every label (the SQL
+adding them up): if it matches several rows in a label (they are added
+up) or different values, a warning is logged, once per chart per server
+process. In a stacked chart it is drawn at the
+bottom of every stack, whatever its size, and listed last in the legend,
+where a click hides it like any dataset. Without C<other>, a row such
+as "Other" from the SQL is ranked like any series value.
 
 =back
 
@@ -612,7 +621,7 @@ sub _Data {
         RT->Logger->error( "ExternalChartData $Chart: " . ( $@ || 'no rows returned' ) );
         return ( 502, { error => $loc->('Could not load the chart data.'), %period } );
     }
-    my $result = { chart => $Chart, %period, %{ _ToChart( $def, $rows, $loc ) } };
+    my $result = { chart => $Chart, %period, %{ _ToChart( $def, $rows, $loc, $Chart ) } };
     $result->{lines} = _ToLines( $def, $result, $dbh, \%fragment, $loc, $period{start}, $period{end} );
     $CACHE{$key} = [ time + $def->{cache}, $result ] if $def->{cache};
     return ( 200, $result, $def );
@@ -652,8 +661,10 @@ sub _Raw { my ($cell) = @_; $cell ? ( $cell->[2] == 1 ? $cell->[1] : $cell->[0] 
 # A cell's description: its descriptions one per line, '' if none.
 sub _Described { my ($cell) = @_; join "\n", @{ ( $cell && $cell->[3] ) || [] } }
 
+my %OTHER_WARNED;    # chart => 1: its "other" warning is logged once per process
+
 sub _ToChart {
-    my ( $def, $rows, $loc ) = @_;
+    my ( $def, $rows, $loc, $chart ) = @_;
     my $label_col = $def->{labels};
     my $desc_col  = $def->{description};
     # The row's description, if the chart has a description column.
@@ -668,14 +679,14 @@ sub _ToChart {
     my @datasets;
     if ( $def->{series} && $def->{rank} ) {
         # Per label: the series values largest first, and the "other" rows.
-        my ( %ranked, %other, %other_name );
+        my ( %ranked, %other, %other_names );
         for my $row (@$rows) {
             my $l = $row->{$label_col} // '';
             my $s = $row->{ $def->{series} } // '';
             my $v = $row->{ $def->{value} };
             if ( $def->{other} && $s =~ $def->{other} ) {
                 _Add( $other{$l} ||= [], $v );
-                $other_name{$l} //= $s;
+                push @{ $other_names{$l} }, "$s";
             }
             else {
                 push @{ $ranked{$l} }, [ $s, $v, $desc_of->($row) ];
@@ -702,10 +713,32 @@ sub _ToChart {
             };
         }
         if (%other) {
+            # Its name: other_label, else the first matching row's series
+            # value, as for any series value. Its segments' names (the
+            # tooltip): other_label, else each label's first matching row's.
+            my @with = grep { $other{$_} } @labels;
+            my $own  = defined $def->{other_label} ? $loc->( $def->{other_label} ) : undef;
+            unless ( defined $own ) {
+                # Without other_label, one name should cover them all: one
+                # row per label (the SQL adding them up), the same value in
+                # every label.
+                my @several = grep { @{ $other_names{$_} } > 1 } @with;
+                my %values  = map { map { $_ => 1 } @{ $other_names{$_} } } @with;
+                if ( ( @several || keys %values > 1 ) && !$OTHER_WARNED{ $chart // '' }++ ) {
+                    RT->Logger->warning(
+                        "External chart '" . ( $chart // '' ) . "': 'other' matches "
+                        . ( @several
+                            ? "several rows in one label ($several[0]: " . join( ', ', @{ $other_names{ $several[0] } } ) . '), added up'
+                            : 'different values (' . join( ', ', sort keys %values ) . ')' )
+                        . ", shown as '$other_names{ $with[0] }[0]'. Set other_label, or have the SQL return one row per label." );
+                }
+            }
+            my $label = $own // $other_names{ $with[0] }[0];
+            $label = $loc->('Other') unless length $label;
             push @datasets, {
-                label => $loc->( $def->{other_label} // 'Other' ),
+                label => "$label",
                 data  => [ map { 0 + ( $other{$_} ? $other{$_}[0] : 0 ) } @labels ],
-                names => [ map { "" . ( $other_name{$_} // '' ) } @labels ],
+                names => [ map { !$other{$_} ? '' : $own // "$other_names{$_}[0]" } @labels ],
                 other => \1,
                 _present => [ map { exists $other{$_} ? 1 : 0 } @labels ],
                 _raw     => [ map { _Raw( $other{$_} ) } @labels ],

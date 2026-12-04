@@ -96,7 +96,7 @@ Set( %ExternalCharts,
 | `values` | `[ { column => 'total', label => 'Returns' }, ... ]`: one dataset per column. Rows with the same label are added up. A column can have `axis => 'right'` (a second value axis, below), `color => '#RRGGBB'`, and `description => 'col'` (its own hover-text column, below). |
 | `series`, `value` | One dataset per distinct value of the `series` column; 0 where a combination has no row. |
 | `rank` | With `series`: one dataset per rank instead (see below). |
-| `other`, `other_label` | With `rank`: series values matching the `qr//` go into a last, grey dataset with this legend label (default "Other"). |
+| `other`, `other_label` | With `rank`: series values matching the `qr//` go into a last, grey dataset, drawn at the bottom of each stack. `other_label` is its legend label and tooltip name; without it, both are the matching row's series value (see below). |
 | `description` | With `series`: the column with each row's hover text (see below). With `values`, put it on each column instead. |
 | `lines` | Reference lines: `[ 'Label' => line, ... ]` (see below). |
 | `filters` | Dropdowns that change the query: `[ name => { label, default, options } ]` (see below). |
@@ -147,7 +147,24 @@ For rows with the top SKUs of each period plus an "all others" row:
 The SKUs differ from month to month, so the chart stacks by rank rather
 than by SKU. Dataset `#1` is each month's largest SKU, `#2` the next, and
 so on, sorted by value within each month. The rows matching `other` become
-a last, grey layer on top, whatever they are called in each month. Each
+a last, grey dataset, whatever they are called in each month: in a stacked
+chart it is the bottom layer of every stack, however large it is, so it
+stays in one place (and one click on "All other SKUs" in the legend hides
+it). The legend lists it last.
+
+Its name, in the legend and the tooltip, is `other_label` if you set one.
+If not, it's named like any SKU, by the matching row's `sku` value: the
+legend shows the first matching row's, and each month's tooltip that
+month's. That suits SQL that already adds the rest up into one row per
+month with one name (`'Other SKUs'`, say). If `other` matches several rows
+in a month (they're added up, so one name can't describe them) or
+different names in different months, and there's no `other_label`, RT
+logs a warning (once per chart per server process) and the chart is
+drawn anyway: set `other_label`, or make the SQL return one row per month.
+
+Without `other`, a row your SQL calls "Other" is ranked like any SKU: it
+moves between ranks with its size, and its legend entry is a rank number.
+Each
 dataset carries the SKU names, one per month; the box shows them in the
 tooltip and, with `SegmentLabels => 1`, on the segments themselves. A month
 with fewer SKUs gets 0 and an empty name in the missing ranks.
@@ -764,6 +781,15 @@ gets the two dates as `YYYY-MM-DD`.
   shared by many users, use a shared cache instead.
 
 ## Tests
+
+`claude-tests/ranked.t` tests what ranked charts (`series` with `rank`)
+make of a query's rows: the ranks, and the `other` dataset's values, its
+name with and without `other_label`, the warning when `other` matches
+several rows in a label or different values, and its TSV column. It needs
+neither RT nor a database (it stands in for the little of RT the module
+uses when loaded):
+
+    prove -v claude-tests/ranked.t
 
 `claude-tests/externalchart.t` tests the extension's Perl code against an RT
 install, with nothing but this extension: no external database is

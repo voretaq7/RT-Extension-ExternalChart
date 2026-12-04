@@ -5,7 +5,7 @@
 # %ExternalDatabases itself, the way that extension would, so chart
 # definitions can name a database).
 #
-#   RTPATH=/opt/rt6 prove -v claude_tests/externalchart.t
+#   RTPATH=/opt/rt6 prove -v claude-tests/externalchart.t
 #
 # It loads lib/ from this checkout. The InGroup and REST2 tests create a few
 # users, groups and an auth token (names starting "ExternalChart test") in

@@ -1,12 +1,12 @@
 // MCP tools for RT::Extension::ExternalChart, for mcp-server-rt's extension
 // tools (RT_EXTENSION_TOOLS). They call the extension's REST2 endpoints, so
-// RT needs RT-Extension-ExternalChart 6.0.1 or later. Not installed into RT:
+// RT needs RT-Extension-ExternalChart 6.0.2 or later. Not installed into RT:
 // copy this file into the server's extension tools directory.
 'use strict';
 
 const notInstalled = e => {
   if (/ failed: 404 /.test(e.message) && /^externalcharts /.test(e.message)) {
-    throw new Error('External charts are not available: RT needs RT-Extension-ExternalChart 6.0.1 or later.');
+    throw new Error('External charts are not available: RT needs RT-Extension-ExternalChart 6.0.2 or later.');
   }
   throw e;
 };
