@@ -222,7 +222,7 @@ subtest 'every problem the check reports' => sub {
         [ 'series without value',        base( value => undef ),                        "'series' needs 'value'" ],
         [ 'neither',                     base( series => undef, value => undef ),       "needs 'values', or 'series' and 'value'" ],
         [ 'rank without series',         base( series => undef, value => undef, values => [ { column => 'a' } ], rank => 3 ), "'rank' needs 'series'" ],
-        [ 'other without rank',          base( other => qr/x/ ),                        "'other' needs 'rank' or 'values'" ],
+        [ 'other without rank',          base( other => qr/x/ ),                        "'other' needs 'rank' and 'series'" ],
         [ 'other not a pattern',         base( rank => 3, other => 'Other' ),           "'other' must be a qr// pattern" ],
         [ 'bad description',             base( description => [] ),                     "'description' must be a column name" ],
         [ 'lines not pairs',             base( lines => [ 'A' ] ),                      "'lines' must be a list of label => line pairs" ],
