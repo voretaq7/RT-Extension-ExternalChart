@@ -41,10 +41,13 @@ module.exports = {
       name: 'RTX_ExternalChart_get_chart',
       description:
         "Get an external-database chart's data for a period (start and end are required). Returns: chart, start, end, filters (the " +
-        'choices used); labels (the x axis, e.g. months); datasets, each with a label and data (one ' +
+        'choices used); labels (the x axis, e.g. months); layout (rank, series or values: what the datasets are); ' +
+        'datasets, each with a label and data (one ' +
         'number per label). In a ranked chart the datasets are ranks (#1, #2, ...) with names (which ' +
         'item each number belongs to, per label), and a dataset with other: true holds everything ' +
-        'outside the top ranks. descriptions (optional) is hover text per value; axis "right" marks a ' +
+        'outside the top ranks; in a values chart other_index (optional) is the label that holds everything ' +
+        'matching "other". warnings (optional) are notes about the chart\'s definition. ' +
+        'descriptions (optional) is hover text per value; axis "right" marks a ' +
         'second value axis (e.g. a percentage). lines are reference lines (label, value), e.g. an ' +
         'average or a target. An error comes back as "<status> <message>": 400 a bad date or filter ' +
         'choice, 403 not allowed, 404 no such chart.',

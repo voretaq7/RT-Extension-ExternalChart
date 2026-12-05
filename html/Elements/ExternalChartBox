@@ -109,6 +109,12 @@ period.
     <button type="submit" class="btn btn-sm btn-outline-secondary external-chart-refresh" title="<% loc('Refresh') %>" aria-label="<% loc('Refresh') %>">&#x21bb;</button>
   </form>
   <div class="alert alert-warning py-1 px-2 small mb-2 external-chart-error" id="<% $id %>-error" role="alert" <% $data->{error} ? '' : 'hidden' %>><% $data->{error} // '' %></div>
+%# Warnings about the chart's definition; the button hides them for the
+%# rest of the page view (external-chart.js).
+  <div class="alert alert-info py-1 px-2 small mb-2 external-chart-warning" id="<% $id %>-warning" role="status" <% @{ $data->{warnings} || [] } ? '' : 'hidden' %>>
+    <button type="button" class="btn-close float-end ms-2 external-chart-warning-close" style="font-size: 0.6rem; padding: 0.35rem;" title="<% loc('Close') %>" aria-label="<% loc('Close') %>"></button>
+    <span class="external-chart-warning-text" style="white-space: pre-line"><% join "\n", @{ $data->{warnings} || [] } %></span>
+  </div>
   <div class="chart-wrapper"><div class="chart" style="position: relative; height: <% $Height %>px;">
     <canvas id="<% $id %>-canvas"></canvas>
   </div></div>
@@ -219,6 +225,8 @@ my %init = (
         labels     => $data->{labels}     || [],
         datasets   => $data->{datasets}   || [],
         lines      => $data->{lines}      || [],
+        layout     => $data->{layout},
+        ( defined $data->{other_index} ? ( other_index => $data->{other_index} ) : () ),
     },
     messages      => { unreadable => loc('Could not read the chart data. Reload the page and try again.') },
 );

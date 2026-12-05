@@ -325,11 +325,71 @@
 
     function value(ctx) { return ctx.parsed !== null && typeof ctx.parsed === 'object' ? ctx.parsed.y : ctx.parsed; }
 
+    // A pie or doughnut draws each dataset as a ring (the first outermost)
+    // and each label as a wedge of every ring. Values data (layout
+    // "values": a dataset per column) is that already: a ring per column, a
+    // wedge per label, its "other" label (other_index) a grey wedge (see
+    // apply). Rank and series data are laid out for bars (a dataset per
+    // rank or series value, the labels along the x axis), so as a pie they
+    // are turned round: a ring per label (a single period: one ring), a
+    // wedge per rank or series value, in the same place and colour in every
+    // ring.
+    //   With one label the wedges are named after their series values (the
+    //   SKUs), and ranks the period doesn't have are left out; with
+    //   several, after the ranks (#1, #2, ...) or series values, each
+    //   ring's own SKU in its tooltip, under the ring's label.
+    // The "other" dataset is a grey wedge named after other_label (marked
+    // in otherWedges). The server says which layout the data has (usable()).
+    // Chart data says how its datasets are laid out (rank, series or
+    // values); data without that is an error. A server error has no data
+    // (nothing to draw) and its own message.
+    var LAYOUTS = { rank: true, series: true, values: true };
+    function usable(data) {
+        return LAYOUTS.hasOwnProperty(data.layout) ||
+               !(data.labels || []).length && !(data.datasets || []).length && !(data.lines || []).length;
+    }
+
+    function pieData(data) {
+        var sets = data.datasets || [], labels = data.labels || [];
+        var layout = data.layout;
+        if (layout === 'values' || !sets.length || !labels.length) return data;
+        function seriesOf(ds, i) { return layout === 'rank' ? segmentName(ds, i) : ds.label; }
+        function ring(label, wedges) {
+            return { label: label,
+                     data:  wedges.map(function (w) { return w.value; }),
+                     names: wedges.map(function (w) { return w.name || ''; }),
+                     descriptions: wedges.map(function (w) { return w.description || null; }),
+                     otherWedges:  wedges.map(function (w) { return w.other; }) };
+        }
+        var out = {};
+        Object.keys(data).forEach(function (k) { out[k] = data[k]; });
+
+        var one = labels.length === 1;
+        var wedgeSets = one ? sets.filter(function (ds) { return ds.data[0]; }) : sets;
+        out.labels = wedgeSets.map(function (ds) { return one && !ds.other ? seriesOf(ds, 0) || ds.label : ds.label; });
+        out.datasets = labels.map(function (label, r) {
+            return ring(label, wedgeSets.map(function (ds) {
+                return { value: ds.data[r] || 0, name: one && !ds.other ? '' : segmentName(ds, r),
+                         description: ds.descriptions ? ds.descriptions[r] : null, other: !!ds.other };
+            }));
+        });
+        return out;
+    }
+
     function init(cfg) {
         var box    = document.getElementById(cfg.id);
         var canvas = document.getElementById(cfg.id + '-canvas');
         var form   = document.getElementById(cfg.id + '-form');
         var errBox = document.getElementById(cfg.id + '-error');
+        var warnBox = document.getElementById(cfg.id + '-warning');
+        var warnText = warnBox && warnBox.querySelector('.external-chart-warning-text');
+        var warnClose = warnBox && warnBox.querySelector('.external-chart-warning-close');
+        // Closed: not shown again until the page is loaded again.
+        var warningsClosed = false;
+        if (warnClose) warnClose.addEventListener('click', function () {
+            warningsClosed = true;
+            warnBox.hidden = true;
+        });
         var titlesBox = document.getElementById(cfg.id + '-titles');
         if (!box || !canvas || typeof Chart === 'undefined') return;
 
@@ -380,6 +440,7 @@
         }
 
         function apply(chart, data) {
+            if (round) data = pieData(data);
             var single = data.datasets.length === 1;
             lines = withLines ? (data.lines || []) : [];
             // With an "other" dataset, or a dataset with its own colour (a
@@ -389,8 +450,27 @@
             // them all.
             var own = data.datasets.some(function (ds) { return ds.color; }) ||
                       (!single && data.datasets.some(function (ds) { return ds.other; }));
+            // A pie's rings from rank or series data (pieData): each wedge
+            // the scheme's colours in order, the same in every ring, the
+            // "other" ones grey.
+            var wedges = data.datasets.some(function (ds) { return ds.otherWedges; });
+            // Values data's "other" label: grey where each label has its own
+            // colour (a pie's wedges, a single dataset's bars), the other
+            // labels the scheme's colours in order.
+            var otherAt = data.layout === 'values' && typeof data.other_index === 'number' ? data.other_index : -1;
+            var byLabel = function () {
+                var k = 0;
+                return data.labels.map(function (l, i) { return i === otherAt ? '#c8c8c8' : palette[k++ % (palette.length || 1)]; });
+            };
+            if (otherAt >= 0 && round) wedges = true;
             var n = 0;
             data.datasets.forEach(function (ds) {
+                if (ds.otherWedges) {
+                    var k = 0;
+                    ds.backgroundColor = ds.otherWedges.map(function (o) { return o ? '#c8c8c8' : palette[k++ % (palette.length || 1)]; });
+                    return;
+                }
+                if (otherAt >= 0 && round && !ds.color) { ds.backgroundColor = byLabel(); return; }
                 if (!round) ds.yAxisID = axisOf(ds);
                 // A stacked chart's "other" dataset at the bottom of every
                 // stack, under the ranks, whatever its size (Chart.js stacks
@@ -400,13 +480,13 @@
                     ds.backgroundColor = ds.borderColor = ds.color || (ds.other ? '#c8c8c8' : palette[n++ % (palette.length || 1)]);
                     return;
                 }
-                if (single && type !== 'line') ds.backgroundColor = palette;
+                if (single && type !== 'line') ds.backgroundColor = otherAt >= 0 ? byLabel() : palette;
                 if (single && type === 'line') { ds.borderColor = palette[1]; ds.backgroundColor = palette[1]; }
             });
             canvas.parentNode.hidden = !data.labels.length;   // no data (e.g. an error): no empty axes
             chart.data.labels   = data.labels;
             chart.data.datasets = data.datasets;
-            chart.options.plugins.colorschemes.scheme = single || own ? '' : scheme;
+            chart.options.plugins.colorschemes.scheme = single || own || wedges ? '' : scheme;
             chart.options.plugins.legend.display      = round || !single || lines.length > 0;
             if (!round) chart.options.scales.y1.display = data.datasets.some(function (ds) { return ds.yAxisID === 'y1'; }) ? 'auto' : false;
             chart.options.plugins.annotation.annotations = lineAnnotations(chart);
@@ -556,12 +636,15 @@
                     annotation: { annotations: {} },
                     title:    { display: false, text: titles ? titles.text || '' : '' },
                     subtitle: { display: false, text: '' },
-                    tooltip: { callbacks: { label: function (ctx) {
+                    tooltip: { callbacks: Object.assign(round ? {
+                        // Several rings: which one (its label, e.g. the month).
+                        title: function (items) { return items.length && items[0].chart.data.datasets.length > 1 ? items[0].dataset.label : ''; }
+                    } : {}, { label: function (ctx) {
                         var name = segmentName(ctx.dataset, ctx.dataIndex) || (round ? ctx.label : ctx.dataset.label);
                         return (name ? name + ': ' : '') + (round ? fmt : fmts[ctx.dataset.yAxisID] || fmt).format(value(ctx));
                     }, afterLabel: function (ctx) {
                         return descriptionLines(ctx.dataset, ctx.dataIndex);
-                    } } }
+                    } }) }
                 },
                 scales: round ? {} : {
                     x: { stacked: !!cfg.stacked, grid: { display: false } },
@@ -572,11 +655,25 @@
             }
         });
         chart.$externalChart = { background: backgroundOf(canvas) };   // what the tags' text is judged against
-        apply(chart, cfg.data);
+        var firstData = cfg.data;
+        if (!usable(firstData)) {
+            showError(cfg.messages.unreadable);
+            firstData = { labels: [], datasets: [], lines: [] };
+        }
+        apply(chart, firstData);
         if (titles) showTitles(titles.show);
         else chart.update('none');
 
+        // The data's warnings (e.g. a definition the server reads another
+        // way), one per line, unless closed.
+        function showWarnings(list) {
+            if (!warnBox || !warnText) return;
+            warnText.textContent = (list || []).join('\n');
+            warnBox.hidden = warningsClosed || !(list || []).length;
+        }
+
         function showError(msg) {
+            if (!errBox) return;
             errBox.textContent = msg || '';
             errBox.hidden = !msg;
         }
@@ -619,6 +716,7 @@
                     throw new Error(cfg.messages.unreadable);
                 }).then(function (data) {
                     if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+                    if (!usable(data)) throw new Error(cfg.messages.unreadable);
                     return data;
                 });
             }).then(function (data) {
@@ -628,6 +726,7 @@
                     if (input && input.value.trim() === '' && f[1]) input.value = f[1];
                 });
                 showError('');
+                showWarnings(data.warnings);
                 apply(chart, data);
                 // With titles shown, refit them to the new data (no animation then).
                 if (titlesOn) fitTitles(); else chart.update();

@@ -96,7 +96,7 @@ Set( %ExternalCharts,
 | `values` | `[ { column => 'total', label => 'Returns' }, ... ]`: one dataset per column. Rows with the same label are added up. A column can have `axis => 'right'` (a second value axis, below), `color => '#RRGGBB'`, and `description => 'col'` (its own hover-text column, below). |
 | `series`, `value` | One dataset per distinct value of the `series` column; 0 where a combination has no row. |
 | `rank` | With `series`: one dataset per rank instead (see below). |
-| `other`, `other_label` | With `rank`: series values matching the `qr//` go into a last, grey dataset, drawn at the bottom of each stack. `other_label` is its legend label and tooltip name; without it, both are the matching row's series value (see below). |
+| `other`, `other_label` | With `rank`: series values matching the `qr//` go into a last, grey dataset, drawn at the bottom of each stack. `other_label` is its legend label and tooltip name; without it, both are the matching row's series value (see below). With `values`: labels matching it are added up into one last label, named `other_label` (or the first match), grey in a pie and in a one-column bar chart. |
 | `description` | With `series`: the column with each row's hover text (see below). With `values`, put it on each column instead. |
 | `lines` | Reference lines: `[ 'Label' => line, ... ]` (see below). |
 | `filters` | Dropdowns that change the query: `[ name => { label, default, options } ]` (see below). |
@@ -169,17 +169,44 @@ dataset carries the SKU names, one per month; the box shows them in the
 tooltip and, with `SegmentLabels => 1`, on the segments themselves. A month
 with fewer SKUs gets 0 and an empty name in the missing ranks.
 
-```json
-{ "chart": "returns-top-skus", "start": "2025-11-14", "end": "2026-11-14",
-  "filters": { "division": "all" },
-  "labels": ["2025-12", "2026-01", "2026-02"],
-  "datasets": [
-    { "label": "#1", "data": [77, 50, 45], "names": ["OldSku1", "SomeSKU1", "NewSKU9"] },
-    { "label": "#2", "data": [50, 22, 31], "names": ["OldSku3", "SomeSKU2", "SomeSKU1"] },
-    ...
-    { "label": "All other SKUs", "data": [67, 72, 58], "other": true,
-      "names": ["AllOtherOldSkus", "AllOtherSKUs", "AllOtherSKUs"] } ] }
-```
+**As a pie or doughnut** (the box's `Type`), rank and series data are
+drawn a ring per label, a wedge per rank (or series value), with the rows
+matching `other` a grey wedge named after `other_label`, listed last in the
+legend, where a click hides it in every ring:
+
+- **one label** (a single period, `labels => 'period'`, the SKUs as the
+  `series`): one ring, a wedge per SKU, named after it;
+- **several labels** (three months, say): a ring per month, the first
+  outermost, each split by rank: `#1`, `#2`, ... and "All other SKUs", each
+  in the same colour in every ring. Hovering a wedge shows the month, then
+  that month's SKU at that rank, its value and description. A rank a month
+  doesn't have has no wedge in its ring. A series chart without `rank` is
+  the same, a wedge per SKU.
+
+A pie of `values` columns is a ring per column (the first outermost), a
+wedge per label, as Chart.js draws it. With `other`, the labels it
+matches are added up into one wedge, last and grey in every ring (and
+grey in a bar chart of one column; with several columns, just the last
+label). The chart's JSON says which it is:
+`"layout": "rank"`, `"series"` or `"values"`; the box goes by that, and
+data without one is an error ("Could not read the chart data").
+
+**`labels` and `series` the same column** (`labels => 'sku'`,
+`series => 'sku'`: one row per SKU) makes each label its own series value,
+so the chart is drawn as the values chart it amounts to,
+`values => [ { column => 'returns', description => 'description' } ]`,
+keeping `other` and `other_label` (`rank` has no effect). RT logs a
+warning when it starts, and the box shows one above the chart, to
+everyone who sees it (REST2 and MCP results carry it as `warnings`): use
+`values` instead. A values chart with `other` gets a warning the same
+way, as adding labels up may lead to unexpected results (reference lines
+and statistics count them as one label, and a label the pattern matches
+by mistake is hidden in it). The box's close button hides its warnings
+for the rest of the page view.
+
+A values chart with `other` also has `"other_index"`, the index in
+`labels` of the "other" label; results may have `"warnings"`, text about
+the chart's definition (shown in the box).
 
 ### Hover text (`description`)
 
@@ -791,28 +818,74 @@ uses when loaded):
 
     prove -v claude-tests/ranked.t
 
+`claude-tests/pie.js` draws rank, series and values data (made by the
+module's own code, as in `ranked.t`) as pies and doughnuts in a browser,
+with RT's own Chart.js and colour scheme plugin and this extension's
+JavaScript, and checks what was drawn. One ring: 11 wedges, for `labels`
+and `series` the same column (drawn as a values chart) and for one period
+with the SKUs as the series, with and without `other`. Several rings: three months ranked with and without `other`, and
+as a series chart: a ring per month in order, each month's values by rank,
+a missing rank or SKU leaving no wedge, each rank or SKU one colour in
+every ring and in the legend, the grey `other` wedge in every ring, and the
+tooltips (the month, that month's SKU, value and description). Two values
+columns are two rings coloured by label; with `other`, the matching labels
+are one grey wedge, last, in both rings, grey as the one bar of a
+one-column bar chart and not in a two-column one. A reload's warnings are
+shown in the box, one per line, and cleared by the next; the close button
+hides them for the rest of the page view, reloads included. Data without a
+`layout` (on the first draw or a reload) is an error, with nothing drawn.
+A click on "All other SKUs" in the legend hides it (in every ring), and the same data as a bar chart is
+unchanged. It needs RT's static files (RTPATH) and Playwright, but not a
+running RT:
+
+    RTPATH=/opt/rt6 node claude-tests/pie.js
+
+`claude-tests/charts.js` draws bar and line charts in a browser the way
+`pie.js` does (data and reference lines from the module's own code; RT's
+Chart.js and colour scheme plugin, this extension's JavaScript and
+annotation plugin; no running RT), and checks what was drawn: a stacked
+bar of ranked data with "All other SKUs" at the bottom of every stack and
+last in the legend, a click on it hiding it; segment labels; grouped bars;
+reference lines (the mean and 90th percentile of the totals with their
+colours, their tags, in the legend as dashed lines, switched off and on
+there, `hidden` and `Lines => 0` starting off); a line chart on two value
+axes (each dataset on its axis in its colour, the right axis without its
+own gridlines, both titles and number formats, the tooltip's format, lines
+on the right axis, hiding a dataset taking its lines); one dataset
+coloured bar by bar; the legend at each position; the canvas titles and
+their "Show Titles" checkbox keeping the plot's size:
+
+    RTPATH=/opt/rt6 node claude-tests/charts.js
+
 `claude-tests/externalchart.t` tests the extension's Perl code against an RT
 install, with nothing but this extension: no external database is
 contacted, and RT::Extension::ExternalDB doesn't need to be installed.
 
     RTPATH=/opt/rt6 prove -v claude-tests/externalchart.t
 
-It covers the statistics behind reference lines (mean, median, min, max and
+It creates a few users, groups and auth tokens (named "ExternalChart test
+...") in RT's database and disables or deletes them afterwards, so run it
+against a test RT. It covers the statistics behind reference lines (mean, median, min, max and
 percentiles, matching PostgreSQL's `percentile_cont`), filling `{filter}`
 markers, how filters and lines are read from a definition (defaults, order,
 colours, axes), `Chart` and `Names`, every problem the configuration check
-reports, what the startup check logs, `InGroup`, `Data` and `TSV` up to
+reports, what the startup check logs (including the warnings for `labels`
+and `series` the same column and for `other` with `values`), `InGroup`, `Data` and `TSV` up to
 the query (default and relative dates in the user's time zone, filter
 choices, `allow`, every error status, a database that can't be opened),
 and the REST2 endpoints through REST2's own PSGI app with an auth token
 (the list, every error status, `allow`, unprivileged users, no token,
-methods). It creates a few users, groups and auth tokens (named
-"ExternalChart test ...") in RT's database and disables or deletes them
-afterwards, so run it against a test RT.
-
-A chart's data from a real database needs RT::Extension::ExternalDB and a
-database, so that isn't tested here: RT-Extension-ExternalChart's example
-package has browser and REST2 tests with an example PostgreSQL database.
+methods). Database charts run end to end with RT::Extension::ExternalDB's
+connection stood in for by an in-memory SQLite database (DBD::SQLite,
+installed with RT's SQLite support; the subtest is skipped without it): real SQL through every layout (a ranked chart with `other`,
+descriptions, a filter and every kind of line, `sql` lines with and
+without placeholders and `{filter}`; a series chart; a values chart with a
+right axis and descriptions; `labels` and `series` the same column, drawn
+as a values chart with its `other` and both warnings, also from the cache,
+in the TSV and through REST2; a values chart with `other` and no
+`other_label`, and its warning), Start and End bound to the two placeholders
+in order, the TSV with the database's own numbers (`77.00`), the cache, a
+failing query, no connection, and REST2's data of a database chart.
 
 # AI
 

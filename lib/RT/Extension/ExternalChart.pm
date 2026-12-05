@@ -3,7 +3,7 @@ package RT::Extension::ExternalChart;
 use strict;
 use warnings;
 
-our $VERSION = '6.0.2';
+our $VERSION = '6.0.3';
 
 use DateTime ();
 use List::Util ();
@@ -170,6 +170,19 @@ process. In a stacked chart it is drawn at the
 bottom of every stack, whatever its size, and listed last in the legend,
 where a click hides it like any dataset. Without C<other>, a row such
 as "Other" from the SQL is ranked like any series value.
+
+As a pie or doughnut (the box's C<Type>), rank and series data are a
+ring per label (the first outermost), a wedge per rank or series value in
+the same colour in every ring, the C<other> rows a grey wedge named after
+C<other_label>; one ring for a single label. C<values> data is a ring per
+column, a wedge per label.
+
+A chart whose C<labels> and C<series> are the same column (one row per
+SKU, say) has each label as its own series value, so it is drawn as the
+values chart C<< values => [ { column => VALUE, description => DESCRIPTION } ] >>,
+its C<other> and C<other_label> kept and C<rank> having no effect. A
+warning is logged when RT starts, and the data carries one for the box
+(L</Data>). Use C<values> instead.
 
 =back
 
@@ -492,6 +505,9 @@ The result:
       start    => '2025-11-14', end => '2026-11-14',   # the dates used
       filters  => { division => 'div1' },              # the choices used
       labels   => [ '2025-12', '2026-01', ... ],       # x axis
+      layout   => 'rank',                              # rank, series or values
+      other_index => 9,                                # values only: the "other" label's index
+      warnings => [ '...' ],                           # about the definition, for the box
       datasets => [ { label => '#1', data => [ 77, 50, ... ], names => [ ... ],
                       descriptions => [ ... ], axis => 'right', color => '...' }, ...
                     { label => 'Other', data => [ ... ], names => [ ... ], other => 1 } ],
@@ -499,8 +515,15 @@ The result:
                       hidden => 1, axis => 'right' }, ... ],
     }
 
-C<names>, C<descriptions>, C<axis>, C<color>, C<other> and C<hidden> only
-where they apply. On an error, the status says which (404 unknown chart,
+C<names>, C<descriptions>, C<axis>, C<color>, C<other>, C<hidden>,
+C<other_index> and C<warnings> only where they apply. C<layout> says what the datasets are: C<rank> (a
+dataset per rank, C<names> the series values, and an C<other> dataset),
+C<series> (a dataset per series value) or C<values> (a dataset per
+values column, C<other_index> the label C<other> added up into).
+C<warnings> (localized) say the definition was read another way, e.g.
+C<labels> and C<series> the same column, or C<other> with C<values>; the
+box shows them above the chart, with a button that hides them for the
+rest of the page view. On an error, the status says which (404 unknown chart,
 403 C<allow> said no, 400 bad dates or filter choice, 500 the chart's
 definition has a problem, 502 the query failed; the last two are logged)
 and the result is C<< { error => MESSAGE, start, end, filters } >>.
@@ -609,7 +632,7 @@ sub _Data {
 
     my $key = join "\0", $Chart, $period{start}, $period{end}, map {"$_=$chosen{$_}"} sort keys %chosen;
     if ( $def->{cache} && $CACHE{$key} && $CACHE{$key}[0] > time ) {
-        return ( 200, $CACHE{$key}[1], $def );
+        return ( 200, $CACHE{$key}[1], ( _AsValues($def) )[0] );
     }
 
     # The connection is managed by RT::Extension::ExternalDB: one per server
@@ -621,10 +644,13 @@ sub _Data {
         RT->Logger->error( "ExternalChartData $Chart: " . ( $@ || 'no rows returned' ) );
         return ( 502, { error => $loc->('Could not load the chart data.'), %period } );
     }
-    my $result = { chart => $Chart, %period, %{ _ToChart( $def, $rows, $loc, $Chart ) } };
-    $result->{lines} = _ToLines( $def, $result, $dbh, \%fragment, $loc, $period{start}, $period{end} );
+    my ($drawn) = _AsValues($def);
+    my $result = { chart => $Chart, %period, %{ _ToChart( $drawn, $rows, $loc, $Chart ) } };
+    $result->{lines} = _ToLines( $drawn, $result, $dbh, \%fragment, $loc, $period{start}, $period{end} );
+    my @warnings = map { my ( undef, $text, @args ) = @$_; $loc->( $text, @args ) } _Warnings($def);
+    $result->{warnings} = \@warnings if @warnings;
     $CACHE{$key} = [ time + $def->{cache}, $result ] if $def->{cache};
-    return ( 200, $result, $def );
+    return ( 200, $result, $drawn );
 }
 
 # Start/End -> ( DateTime (the day) ), or ( undef, the parser's error ).
@@ -676,7 +702,7 @@ sub _ToChart {
         push @labels, $l unless $seen_label{$l}++;
     }
 
-    my @datasets;
+    my ( @datasets, $other_index );
     if ( $def->{series} && $def->{rank} ) {
         # Per label: the series values largest first, and the "other" rows.
         my ( %ranked, %other, %other_names );
@@ -764,13 +790,44 @@ sub _ToChart {
         } @names;
     }
     else {
-        my %sum;
+        # Labels matching "other" are added up into one label, last, with
+        # no description (as a ranked chart's "other").
+        my ( %sum, @other_names );
+        my $OTHER = "\0other";
         for my $row (@$rows) {
+            my $l = $row->{$label_col} // '';
+            my $is_other = $def->{other} && $l =~ $def->{other};
+            if ($is_other) {
+                push @other_names, "$l" unless grep { $_ eq $l } @other_names;
+                $l = $OTHER;
+            }
             # Each column's text from its own paired column (its "description").
             for my $v ( @{ $def->{values} } ) {
-                _Add( $sum{ $row->{$label_col} // '' }{ $v->{column} } ||= [], $row->{ $v->{column} },
-                      defined $v->{description} ? $row->{ $v->{description} } : undef );
+                _Add( $sum{$l}{ $v->{column} } ||= [], $row->{ $v->{column} },
+                      !$is_other && defined $v->{description} ? $row->{ $v->{description} } : undef );
             }
+        }
+        if (@other_names) {
+            my $own = defined $def->{other_label} ? $loc->( $def->{other_label} ) : undef;
+            if ( !defined $own && @other_names > 1 && !$OTHER_WARNED{ $chart // '' }++ ) {
+                RT->Logger->warning( "External chart '" . ( $chart // '' ) . "': 'other' matches different labels ("
+                    . join( ', ', @other_names ) . "), added up, shown as '$other_names[0]'. Set other_label." );
+            }
+            my $name = $own // $other_names[0];
+            $name = $loc->('Other') unless length $name;
+            my %is = map { $_ => 1 } @other_names;
+            @labels = ( ( grep { !$is{$_} && $_ ne $name } @labels ), $name );
+            my $cells = delete $sum{$OTHER};
+            # A label of its own with other's name: added in.
+            if ( my $same = !$is{$name} && delete $sum{$name} ) {
+                for my $col ( keys %$same ) {
+                    my $c = $cells->{$col} ||= [];
+                    $c->[0] += $same->{$col}[0] // 0;
+                    $c->[2] += $same->{$col}[2];
+                }
+            }
+            $sum{$name} = $cells;
+            $other_index = $#labels;
         }
         @datasets = map {
             my $v = $_;
@@ -788,7 +845,50 @@ sub _ToChart {
 
     # "$_" / 0 + ...: labels go out as JSON strings and data as numbers
     # (DBI returns numbers as strings).
-    return { labels => [ map {"$_"} @labels ], datasets => \@datasets };
+    # How the datasets are laid out, for a reader (a pie draws rank and
+    # series data a ring per label, values data a ring per column).
+    my $layout = $def->{series} ? ( $def->{rank} ? 'rank' : 'series' ) : 'values';
+    return { labels => [ map {"$_"} @labels ], datasets => \@datasets, layout => $layout,
+             ( defined $other_index ? ( other_index => $other_index ) : () ) };
+}
+
+# A definition whose labels and series are the same column is a values
+# chart: each label is its own series value, so a dataset per series value
+# (or per rank: every SKU is its label's #1) is one column of numbers.
+# Returns the definition to draw with (the same one if nothing changes) and
+# a warning for the log, or nothing.
+sub _AsValues {
+    my ($def) = @_;
+    return ($def) unless ref $def eq 'HASH' && defined $def->{series} && defined $def->{labels}
+        && $def->{series} eq $def->{labels};
+    my %as = %$def;
+    my $value = delete $as{value};
+    my $desc  = delete $as{description};
+    delete @as{qw(series rank)};
+    my $column = { column => $value, label => $value, ( defined $desc ? ( description => $desc ) : () ) };
+    $as{values} = [$column];
+    my $shown = "values => [ { column => '$value'" . ( defined $desc ? ", description => '$desc'" : '' ) . ' } ]';
+    my @replaced = ( 'series', 'value', ( $def->{rank} ? 'rank' : () ), ( defined $desc ? 'description' : () ) );
+    my $replaced = join( ', ', @replaced[ 0 .. $#replaced - 1 ] ) . " and $replaced[-1]";
+    return ( \%as, "'labels' and 'series' are the same column ('$def->{labels}'), so each label is its own series value: "
+        . "drawn as a values chart, as $shown would be" . ( $def->{rank} ? " ('rank' has no effect)" : '' )
+        . ". Use that instead of $replaced." );
+}
+
+# The definition's warnings: [ for the log, for the box (to localize), its
+# arguments ], from the definition as written. Logged when RT starts; the
+# box's go out with the data.
+sub _Warnings {
+    my ($def) = @_;
+    my ( $drawn, $same ) = _AsValues($def);
+    my @warnings;
+    push @warnings, [ $same, 'This chart\'s labels and series are the same column ([_1]), so it is drawn as a values chart. Its definition should use values instead.', $def->{labels} ]
+        if $same;
+    push @warnings, [ "'other' with 'values' adds up the labels it matches into one label, last; this may lead to unexpected behaviour "
+            . "(reference lines and statistics count them as one label, and a label the pattern matches by mistake is hidden in it).",
+        'This chart adds up the labels its "other" setting matches into one, which may lead to unexpected results.' ]
+        if ref $drawn eq 'HASH' && defined $drawn->{values} && $drawn->{other};
+    return @warnings;
 }
 
 # The chart's reference lines -> [ { label, value, color }, ... ], in the
@@ -999,7 +1099,7 @@ sub _Problem {
         return "needs 'values', or 'series' and 'value'";
     }
     return "'rank' needs 'series'"  if $def->{rank}  && !defined $def->{series};
-    return "'other' needs 'rank'"   if $def->{other} && !$def->{rank};
+    return "'other' needs 'rank' and 'series'" if $def->{other} && !$def->{rank} && !defined $def->{values};
     return "'other' must be a qr// pattern" if defined $def->{other} && ref $def->{other} ne 'Regexp';
     return "'description' must be a column name"
         if defined $def->{description} && ( ref $def->{description} || !length $def->{description} );
@@ -1053,6 +1153,7 @@ RT->Config->RegisterPluginConfig(
                     for my $key ( sort keys %$def ) {
                         RT->Logger->warning("External chart '$name': unknown setting '$key'") unless $KNOWN{$key};
                     }
+                    RT->Logger->warning("External chart '$name': $_->[0]") for _Warnings($def);
                 }
             },
         },

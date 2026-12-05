@@ -200,6 +200,7 @@ subtest 'valid definitions' => sub {
     is problem( base( allow => sub {1}, cache => 300 ) ), '', 'allow and cache';
     is problem( base( title => 'T' x 200, notes => "Line one.\nLine [two]: ~50% of 'x'." . ( 'n' x 1950 ) ) ), '', 'title (200 characters) and notes (several lines, 2000 characters)';
     is problem( base( notes => '' ) ), '', 'empty notes';
+    is problem( base( series => undef, value => undef, values => [ { column => 'a' } ], other => qr/^Other/, other_label => 'Others' ) ), '', 'values and other';
 };
 
 subtest 'every problem the check reports' => sub {
@@ -221,7 +222,7 @@ subtest 'every problem the check reports' => sub {
         [ 'series without value',        base( value => undef ),                        "'series' needs 'value'" ],
         [ 'neither',                     base( series => undef, value => undef ),       "needs 'values', or 'series' and 'value'" ],
         [ 'rank without series',         base( series => undef, value => undef, values => [ { column => 'a' } ], rank => 3 ), "'rank' needs 'series'" ],
-        [ 'other without rank',          base( other => qr/x/ ),                        "'other' needs 'rank'" ],
+        [ 'other without rank',          base( other => qr/x/ ),                        "'other' needs 'rank' or 'values'" ],
         [ 'other not a pattern',         base( rank => 3, other => 'Other' ),           "'other' must be a qr// pattern" ],
         [ 'bad description',             base( description => [] ),                     "'description' must be a column name" ],
         [ 'lines not pairs',             base( lines => [ 'A' ] ),                      "'lines' must be a list of label => line pairs" ],
@@ -291,6 +292,19 @@ subtest 'startup check (logged problems)' => sub {
     ok !logged(qr/External chart 'broken': unknown setting/), '... no warnings for a chart that already has an error';
     $run->( good => base( title => 'T', notes => 'N', cache => 60, allow => sub {1}, description => 'd', lines => [ A => 1 ], rank => 2, other => qr/x/ ) );
     is scalar @LOG, 0, 'every known setting: no warning' or diag explain \@LOG;
+    $run->( same => base( labels => 'sku', series => 'sku', value => 'n', rank => 1, description => 'd' ) );
+    is_deeply \@LOG, [ "[warning] External chart 'same': 'labels' and 'series' are the same column ('sku'), so each label is its own series value: "
+        . "drawn as a values chart, as values => [ { column => 'n', description => 'd' } ] would be ('rank' has no effect). Use that instead of series, value, rank and description." ],
+        'labels and series the same column: a warning, with the values definition to use';
+    $run->( same => base( labels => 'sku', series => 'sku', value => 'n' ) );
+    is_deeply \@LOG, [ "[warning] External chart 'same': 'labels' and 'series' are the same column ('sku'), so each label is its own series value: "
+        . "drawn as a values chart, as values => [ { column => 'n' } ] would be. Use that instead of series and value." ], '... without rank or description';
+    my $other_warning = "[warning] External chart 'vo': 'other' with 'values' adds up the labels it matches into one label, last; this may lead to unexpected behaviour "
+        . "(reference lines and statistics count them as one label, and a label the pattern matches by mistake is hidden in it).";
+    $run->( vo => base( series => undef, value => undef, values => [ { column => 'n' } ], other => qr/^Other/ ) );
+    is_deeply \@LOG, [$other_warning], "'other' with 'values': a warning";
+    $run->( vo => base( labels => 'sku', series => 'sku', value => 'n', other => qr/^Other/, rank => 1 ) );
+    is_deeply [ scalar @LOG, $LOG[1] ], [ 2, $other_warning ], '... also when it is a values chart because labels and series are the same column (both warnings)';
 
     # Not a hash (a config file that sets it as a list or a scalar): RT won't
     # store that through Set, so hand the check a config that returns it.
@@ -518,5 +532,212 @@ subtest 'REST2: /externalcharts and /externalchart/NAME' => sub {
 
     $_->[0]->Delete, $_->[1]->SetDisabled(1) for [ $token, $user ], [ $otoken, $outsider ];
 };
+
+# ---------------------------------------------------------------- database charts, end to end
+# RT::Extension::ExternalDB's dbh is replaced by an in-memory SQLite
+# database (skipped without DBD::SQLite), so real SQL runs through every
+# layout without that extension or a database server. A SQLite function in
+# the queries records the values bound to the two placeholders.
+subtest 'Database charts (ExternalDB stood in for by SQLite)' => sub {
+    # DBD::SQLite is installed with RT's SQLite support; an RT on another
+    # database may not have it.
+    plan skip_all => 'needs DBD::SQLite' unless eval { require DBD::SQLite; 1 };
+    require DBI;
+    require JSON;
+    my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0 } );
+    my @bound;
+    $dbh->sqlite_create_function( 'bound', 2, sub { push @bound, [@_]; 1 } );
+    $dbh->do($_) for
+        'CREATE TABLE returns (period TEXT, sku TEXT, productline TEXT, returns INTEGER)',
+        'CREATE TABLE skus (sku TEXT, description TEXT)',
+        'CREATE TABLE shipments (period TEXT, productline TEXT, shipments INTEGER, errors INTEGER, note TEXT)';
+    my $ins = $dbh->prepare('INSERT INTO returns VALUES (?, ?, ?, ?)');
+    $ins->execute(@$_) for
+        [ '2025-12', 'OldSku1', 'Widgets', 77 ], [ '2025-12', 'OldSku2', 'Sprockets', 43 ], [ '2025-12', 'OldSku3', 'Gadgets', 50 ],
+        [ '2025-12', 'OldSku4', 'Cogs', 42 ], [ '2025-12', 'AllOtherOldSkus', 'Widgets', 40 ], [ '2025-12', 'AllOtherOldSkus', 'Sprockets', 27 ],
+        [ '2026-01', 'SomeSKU1', 'Widgets', 50 ], [ '2026-01', 'SomeSKU2', 'Sprockets', 22 ], [ '2026-01', 'SomeSKU3', 'Gadgets', 14 ],
+        [ '2026-01', 'SomeSKU4', 'Cogs', 8 ], [ '2026-01', 'AllOtherSKUs', 'Gadgets', 30 ], [ '2026-01', 'AllOtherSKUs', 'Cogs', 42 ],
+        [ '2026-02', 'NewSKU9', 'Widgets', 45 ], [ '2026-02', 'SomeSKU1', 'Gadgets', 31 ], [ '2026-02', 'SomeSKU3', 'Sprockets', 12 ],
+        [ '2026-02', 'AllOtherSKUs', 'Cogs', 58 ];
+    $dbh->do( 'INSERT INTO skus VALUES (?, ?)', undef, @$_ ) for [ OldSku1 => 'Red widget' ], [ OldSku2 => "Blue sprocket\nsecond line" ], [ SomeSKU1 => 'Green gadget' ];
+    $dbh->do( 'INSERT INTO shipments VALUES (?, ?, ?, ?, ?)', undef, @$_ ) for
+        [ '2026-01', 'Widgets', 6000, 24, undef ], [ '2026-01', 'Cogs', 3500, 21, 'Cogs: new carrier' ],
+        [ '2026-02', 'Widgets', 7000, 28, undef ], [ '2026-02', 'Cogs', 4200, 189, 'Cogs: mislabelled batch' ];
+
+    no warnings qw(redefine once);
+    my $calls = 0;
+    local *RT::Extension::ExternalDB::dbh = sub { my ( $class, $name ) = @_; $calls++; die "no database '$name'\n" unless $name eq 'sales'; return $dbh };
+
+    my %division = ( label => 'Division', default => 'all', options => [
+        all  => { label => 'All divisions', sql => '1=1' },
+        div1 => { label => 'Division 1',    sql => q{productline IN ('Widgets', 'Gadgets')} },
+        div2 => { label => 'Division 2',    sql => q{productline IN ('Sprockets', 'Cogs')} } ] );
+    # Start and End, bound once (the module binds exactly two values), and recorded.
+    my $p = q{WITH p AS (SELECT ? AS s, ? AS e)};
+    my $months = q{r.period BETWEEN substr(p.s, 1, 7) AND substr(p.e, 1, 7) AND bound(p.s, p.e)};
+    RT->Config->Set( ExternalCharts => (
+        'db-ranked' => {
+            database => 'sales', labels => 'period', series => 'sku', value => 'returns', rank => 1,
+            other => qr/^AllOther/i, other_label => 'All other SKUs', description => 'description',
+            filters => [ division => \%division ],
+            sql => qq{$p SELECT r.period, r.sku, s.description, SUM(r.returns) AS returns FROM p, returns r LEFT JOIN skus s ON s.sku = r.sku
+                       WHERE $months AND {division} GROUP BY r.period, r.sku, s.description ORDER BY r.period, returns DESC},
+            lines => [
+                'Monthly average' => { stat => 'mean', of => 'totals' },
+                '90th percentile' => { stat => 'p90',  of => 'totals', color => '#1F5FBFB3' },
+                'Fixed'           => 250,
+                'SQL all time'    => { sql => q{SELECT AVG(t) FROM (SELECT SUM(returns) AS t FROM returns GROUP BY period)} },
+                'SQL period'      => { sql => qq{$p SELECT SUM(returns) FROM p, returns r WHERE $months} },
+                'SQL division'    => { sql => q{SELECT SUM(returns) FROM returns WHERE {division}} },
+                'SQL broken'      => { sql => q{SELECT nosuchcolumn FROM returns} },
+            ],
+        },
+        'db-series' => {
+            database => 'sales', labels => 'period', series => 'productline', value => 'returns',
+            sql => qq{$p SELECT period, productline, SUM(returns) AS returns FROM p, returns r WHERE $months GROUP BY period, productline ORDER BY period, productline},
+        },
+        'db-values' => {
+            database => 'sales', labels => 'period',
+            values => [ { column => 'shipments', label => 'Shipments', description => 'note' },
+                        { column => 'rate', label => 'Error rate', axis => 'right', color => '#E6550D' } ],
+            sql => qq{$p SELECT period, SUM(shipments) AS shipments, CAST(100.0 * SUM(errors) / SUM(shipments) AS TEXT) AS rate,
+                             group_concat(note, char(10)) AS note
+                        FROM p, shipments r WHERE $months GROUP BY period ORDER BY period},
+            lines => [ 'Average error rate' => { stat => 'mean', of => 'Error rate' } ],
+        },
+        'db-raw' => {    # numbers as the database returns text (PostgreSQL's numeric "77.00")
+            database => 'sales', labels => 'period', series => 'sku', value => 'returns', rank => 1,
+            sql => qq{$p SELECT period, sku, printf('%.2f', SUM(returns)) AS returns FROM p, returns r WHERE $months AND sku NOT LIKE 'AllOther%'
+                      GROUP BY period, sku ORDER BY period, SUM(returns) DESC},
+        },
+        'db-cached' => {
+            database => 'sales', labels => 'period', values => [ { column => 'n' } ], cache => 60,
+            sql => qq{$p SELECT period, COUNT(*) AS n FROM p, returns r WHERE $months GROUP BY period ORDER BY period},
+        },
+        'db-error' => { database => 'sales', labels => 'period', values => [ { column => 'n' } ], sql => q{SELECT period, n FROM nosuchtable WHERE ? < ?} },
+        # Labels and series the same column, ranked, with other: drawn as a values chart.
+        'db-same' => {
+            database => 'sales', labels => 'sku', series => 'sku', value => 'returns', rank => 1, description => 'description', cache => 60,
+            other => qr/^AllOther/i, other_label => 'All other SKUs',
+            sql => qq{$p SELECT r.sku, s.description, SUM(r.returns) AS returns FROM p, returns r LEFT JOIN skus s ON s.sku = r.sku
+                       WHERE $months GROUP BY r.sku, s.description ORDER BY returns DESC, r.sku},
+        },
+        # Values with other, without other_label: two "all others" labels.
+        'db-values-other' => {
+            database => 'sales', labels => 'sku', values => [ { column => 'returns', label => 'Returns' } ], other => qr/^AllOther/i,
+            sql => qq{$p SELECT r.sku, SUM(r.returns) AS returns FROM p, returns r WHERE $months GROUP BY r.sku ORDER BY returns DESC, r.sku},
+        },
+    ) );
+    my $cu = RT->SystemUser;
+    my $data = sub { my ( $code, $r ) = $X->Data( CurrentUser => $cu, Start => '2025-12-01', End => '2026-02-28', @_ ); return ( $code, $r ) };
+
+    # ------------------------------------------------ ranked, with other, descriptions, filters, lines
+    @bound = (); @LOG = ();
+    my ( $code, $r ) = $data->( Chart => 'db-ranked' );
+    is $code, 200, 'a ranked chart from the database: 200';
+    is_deeply [ $r->{layout}, $r->{labels} ], [ 'rank', [ '2025-12', '2026-01', '2026-02' ] ], '... layout rank, the months in the query\'s order';
+    is_deeply [ map { [ $_->{label}, $_->{data}, $_->{names} ] } @{ $r->{datasets} } ], [
+        [ '#1', [ 77, 50, 45 ], [ 'OldSku1', 'SomeSKU1', 'NewSKU9' ] ],
+        [ '#2', [ 50, 22, 31 ], [ 'OldSku3', 'SomeSKU2', 'SomeSKU1' ] ],
+        [ '#3', [ 43, 14, 12 ], [ 'OldSku2', 'SomeSKU3', 'SomeSKU3' ] ],
+        [ '#4', [ 42, 8, 0 ],   [ 'OldSku4', 'SomeSKU4', '' ] ],
+        [ 'All other SKUs', [ 67, 72, 58 ], [ ('All other SKUs') x 3 ] ],
+    ], '... the ranks by value per month, February\'s missing #4 a 0, the "all others" rows (two per month) added up as other';
+    is_deeply [ $r->{datasets}[0]{descriptions}, $r->{datasets}[2]{descriptions}[0] ], [ [ 'Red widget', 'Green gadget', '' ], "Blue sprocket\nsecond line" ],
+        '... each segment\'s description from its row ("" where the SKU has none; a line break kept)';
+    ok @bound && !grep( { "@$_" ne '2025-12-01 2026-02-28' } @bound ), '... Start and End bound to the two placeholders, in that order (not put in the SQL)';
+    my %line = map { $_->{label} => $_ } @{ $r->{lines} };
+    is_deeply [ map { [ $_->{label}, $_->{value} ] } @{ $r->{lines} } ], [
+        [ 'Monthly average', 197 ], [ '90th percentile', 256.4 ], [ 'Fixed', 250 ],
+        [ 'SQL all time', 197 ], [ 'SQL period', 591 ], [ 'SQL division', 591 ],
+    ], '... the lines: mean and p90 of the totals, a fixed one, sql lines with and without placeholders and {division}; the broken one left out';
+    ok logged(qr/SQL broken/), '... the broken sql line logged';
+
+    ( $code, $r ) = $data->( Chart => 'db-ranked', Filters => { division => 'div2' } );
+    is_deeply [ $code, $r->{filters}, [ map { $_->{data} } @{ $r->{datasets} } ] ],
+        [ 200, { division => 'div2' }, [ [ 43, 22, 12 ], [ 42, 8, 0 ], [ 27, 42, 58 ] ] ], 'Division 2: its product lines\' rows only';
+    is_deeply [ map { [ $_->{label}, $_->{value} ] } grep { $_->{label} =~ /^(?:Monthly average|SQL division)$/ } @{ $r->{lines} } ],
+        [ [ 'Monthly average', 254 / 3 ], [ 'SQL division', 254 ] ], '... the lines on the filtered rows (totals 112, 72, 70), and the sql line with the division\'s SQL';
+    ( $code, $r ) = $data->( Chart => 'db-ranked', Filters => { division => 'nope' } );
+    is $code, 400, 'an unknown division: 400, before any query';
+
+    # ------------------------------------------------ series, values, raw numbers
+    ( $code, $r ) = $data->( Chart => 'db-series' );
+    is_deeply [ $code, $r->{layout}, map { [ $_->{label}, $_->{data} ] } @{ $r->{datasets} } ],
+        [ 200, 'series', [ Cogs => [ 42, 50, 58 ] ], [ Gadgets => [ 50, 44, 31 ] ], [ Sprockets => [ 70, 22, 12 ] ], [ Widgets => [ 117, 50, 45 ] ] ],
+        'a series chart: a dataset per product line, 0 for none';
+    ( $code, $r ) = $data->( Chart => 'db-values', Start => '2026-01-01', End => '2026-02-28' );
+    is_deeply [ $code, $r->{layout}, $r->{labels}, map { [ $_->{label}, $_->{data}, $_->{axis} // 'left' ] } @{ $r->{datasets} } ],
+        [ 200, 'values', [ '2026-01', '2026-02' ], [ Shipments => [ 9500, 11200 ], 'left' ], [ 'Error rate' => [ 0.473684210526316, 1.9375 ], 'right' ] ],
+        'a values chart: a dataset per column, the rate on the right axis (numbers from the database\'s text)';
+    is_deeply $r->{datasets}[0]{descriptions}, [ 'Cogs: new carrier', 'Cogs: mislabelled batch' ], '... each point\'s note from its row';
+    is_deeply [ map { [ $_->{label}, $_->{axis} ] } @{ $r->{lines} } ], [ [ 'Average error rate', 'right' ] ], '... a statistic of the right-axis column on the right axis';
+    my ( $tcode, $tsv ) = $X->TSV( CurrentUser => $cu, Chart => 'db-raw', Start => '2025-12-01', End => '2026-01-31' );
+    my @tsv = split /\n/, $tsv;
+    is $tcode, 200, 'TSV of a database chart: 200';
+    is $tsv[1], "2025-12\tOldSku1\t77.00\tOldSku3\t50.00\tOldSku2\t43.00\tOldSku4\t42.00", '... numbers as the database returned them ("77.00")';
+
+    # ------------------------------------------------ labels and series the same column; values with other
+    @LOG = ();
+    ( $code, $r ) = $data->( Chart => 'db-same' );
+    is_deeply [ $code, $r->{layout}, $r->{labels}, $r->{other_index}, map { [ $_->{label}, $_->{data} ] } @{ $r->{datasets} } ],
+        [ 200, 'values', [ qw(SomeSKU1 OldSku1 OldSku3 NewSKU9 OldSku2 OldSku4 SomeSKU3 SomeSKU2 SomeSKU4), 'All other SKUs' ], 9,
+          [ returns => [ 81, 77, 50, 45, 43, 42, 26, 22, 8, 197 ] ] ],
+        'labels and series the same column: a values chart, one dataset, the two "all others" SKUs one label (other_label), last';
+    is_deeply $r->{datasets}[0]{descriptions}, [ 'Green gadget', 'Red widget', '', '', "Blue sprocket\nsecond line", '', '', '', '', '' ],
+        '... each SKU\'s description from its row; none for other';
+    is scalar @{ $r->{warnings} }, 2, '... two warnings for the box:';
+    like $r->{warnings}[0], qr/labels and series are the same column \(sku\), so it is drawn as a values chart/, '... labels and series the same column, naming it';
+    like $r->{warnings}[1], qr/adds up the labels its "other" setting matches into one, which may lead to unexpected results/, '... and other with values';
+    ok !logged(qr/db-same/), '... nothing logged per request (the startup check logs it)';
+    my ( $c2, $r2 ) = $data->( Chart => 'db-same' );
+    is_deeply [ $c2, $r2->{layout}, $r2->{warnings} ], [ 200, 'values', $r->{warnings} ], '... the same from the cache, warning included';
+    ( $tcode, $tsv ) = $X->TSV( CurrentUser => $cu, Chart => 'db-same', Start => '2025-12-01', End => '2026-02-28' );
+    @tsv = split /\n/, $tsv;
+    is_deeply [ $tcode, $tsv[0], $tsv[-1] ], [ 200, "\x{FEFF}sku\treturns", "All other SKUs\t197" ], '... its TSV: the values chart\'s columns, other last';
+
+    @LOG = ();
+    ( $code, $r ) = $data->( Chart => 'db-values-other' );
+    is_deeply [ $code, $r->{labels}[-1], $r->{other_index}, $r->{datasets}[0]{data}[-1], $r->{warnings} ],
+        [ 200, 'AllOtherSKUs', 9, 197, [ 'This chart adds up the labels its "other" setting matches into one, which may lead to unexpected results.' ] ],
+        'values with other, no other_label: the matching labels added up, named after the first, last; the box\'s warning';
+    ok logged(qr/\[warning\] External chart 'db-values-other': 'other' matches different labels \(AllOtherSKUs, AllOtherOldSkus\), added up, shown as 'AllOtherSKUs'. Set other_label./),
+        '... logged: other matches different labels';
+
+    # ------------------------------------------------ the cache, a failing query, a missing connection
+    $calls = 0;
+    $data->( Chart => 'db-cached' ) for 1 .. 3;
+    $data->( Chart => 'db-cached', Start => '2026-01-01' ) for 1 .. 2;
+    is $calls, 2, 'cache: one query per period (each period queried once, then served from the cache)';
+    @LOG = ();
+    ( $code, $r ) = $data->( Chart => 'db-error' );
+    is_deeply [ $code, $r->{error} ], [ 502, 'Could not load the chart data.' ], 'a failing query: 502';
+    ok logged(qr/\[error\] ExternalChartData db-error: .*no such table/), '... the database\'s error logged';
+    no warnings 'redefine';
+    local *RT::Extension::ExternalDB::dbh = sub { die "connection refused\n" };
+    ( $code, $r ) = $data->( Chart => 'db-series', Start => '2025-11-01' );
+    is $code, 502, 'no connection: 502';
+
+    # ------------------------------------------------ REST2 data of a database chart
+    *RT::Extension::ExternalDB::dbh = sub { $dbh };
+    require RT::REST2; require Plack::Test; require HTTP::Request::Common;
+    my $user = RT::User->new( RT->SystemUser );
+    $user->Create( Name => "ExternalChart test $$ db", Privileged => 1 );
+    my ( $tid, undef, $auth ) = RT::AuthToken->new( RT->SystemUser )->Create( Owner => $user->id, Description => "ExternalChart test $$ db" );
+    my $res = Plack::Test->create( RT::REST2->to_app )->request(
+        HTTP::Request::Common::GET( 'http://localhost/externalchart/db-ranked?Start=2025-12-01&End=2026-02-28&division=div1', Authorization => "token $auth" ) );
+    my $body = JSON::from_json( $res->decoded_content );
+    is_deeply [ $res->code, $body->{layout}, $body->{filters}, $body->{datasets}[0]{data}, $body->{datasets}[-1]{data} ],
+        [ 200, 'rank', { division => 'div1' }, [ 77, 50, 45 ], [ 40, 30, 0 ] ], 'REST2 /externalchart/NAME of a database chart: the rows, filtered';
+    ok !grep( { exists $_->{_raw} || exists $_->{_present} } @{ $body->{datasets} } ), '... without the internal _raw and _present';
+    $res = Plack::Test->create( RT::REST2->to_app )->request(
+        HTTP::Request::Common::GET( 'http://localhost/externalchart/db-same?Start=2025-12-01&End=2026-02-28', Authorization => "token $auth" ) );
+    $body = JSON::from_json( $res->decoded_content );
+    is_deeply [ $res->code, $body->{layout}, $body->{other_index}, scalar @{ $body->{warnings} } ], [ 200, 'values', 9, 2 ],
+        'REST2: labels and series the same column, with other: layout values, other_index, both warnings';
+    my $token = RT::AuthToken->new( RT->SystemUser ); $token->Load($tid); $token->Delete; $user->SetDisabled(1);
+    RT->Config->Set( ExternalCharts => () );
+};
+
 
 done_testing;
