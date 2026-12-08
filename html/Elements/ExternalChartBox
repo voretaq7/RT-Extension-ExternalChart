@@ -65,7 +65,7 @@ right (Chart.js's legend positions); anything else is bottom. A pie or
 doughnut with its legend left or right keeps the legend beside it, the
 two centred together in the box (external-chart.js, compactPie).
 
-Options: a closed "Options" section under the chart (a <details>) holds
+Download: a closed "Download" section under the chart (a <details>) holds
 the downloads (Download => 0 leaves it out):
 
   - PNG: the chart as an image, as the box shows it (the legend, the
@@ -126,8 +126,8 @@ period.
 % if ($Download) {
 %# Under the chart, leaving the row above to the dates and filters; outside
 %# chart-wrapper, so never part of an emailed chart image.
-  <details class="mt-2 external-chart-options" id="<% $id %>-options">
-    <summary class="small text-body-secondary"><% loc('Options') %></summary>
+  <details class="mt-2 external-chart-download" id="<% $id %>-download">
+    <summary class="small text-body-secondary"><% loc('Download') %></summary>
     <div class="d-flex flex-wrap justify-content-end align-items-center gap-3 mt-2 external-chart-footer">
 %#  The image's title and period (the PNG only; the box never draws them).
       <div class="form-check external-chart-titles-toggle">
