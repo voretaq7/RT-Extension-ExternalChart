@@ -2,7 +2,8 @@
 
 Dashboard charts for RT 6 of data from external databases, drawn with RT's
 own Chart.js. Each chart box has Start and End date fields, and optional
-dropdowns (filters) that change the query, that redraw it in place. Tested on RT 6.0.4 with PostgreSQL 16.
+dropdowns (filters) that change the query, that redraw it in place.
+Tested on RT 6.0.4 with PostgreSQL 16.
 
 The charts' queries are in the RT configuration (`%ExternalCharts`); the
 database connections come from RT-Extension-ExternalDB. At your site, each
@@ -12,7 +13,7 @@ how it looks.
 ```
 lib/RT/Extension/ExternalChart.pm   config checks, Chart/Names/InGroup/Filters methods
 html/Helpers/ExternalChartData      runs a chart's query: Start/End, filters, rows -> Chart.js data (JSON) or TSV
-html/Elements/ExternalChartBox      the dashboard box: date fields, filter dropdowns, canvas, TSV button
+html/Elements/ExternalChartBox      the dashboard box: date fields, filter dropdowns, canvas, options (titles, PNG, TSV)
 static/js/external-chart.js         draws the chart, refetches on a date or filter change
 static/js/chartjs-plugin-annotation.min.js   draws reference lines (v3.1.0, MIT)
 static/css/external-chart.css
@@ -524,10 +525,8 @@ arguments, so each chart needs a small component at your site, e.g.
     Lines         => 1,                   # 0: reference lines start switched off
     Filters       => { division => 'div2' },           # starting choice; default: the filter's default
     ShowFilters   => 1,                   # 1 all | 0 none | [ 'division' ]: which dropdowns to show
-    Download      => 1,                   # 0: no TSV (spreadsheet) button
+    Download      => 1,                   # 0: no PNG and TSV downloads
     Legend        => 'bottom',            # top | bottom | left | right
-    CanvasTitle   => 0,                   # 1: the title and period drawn on the chart too
-    CanvasTitleToggle => 0,               # 1: a "Show Titles" checkbox for them
     Axes          => {                    # bar/line: each value axis (optional)
         left  => { Title => loc('Shipments') },
         right => { Title => loc('Error rate'),
@@ -542,29 +541,18 @@ arguments, so each chart needs a small component at your site, e.g.
 chart has no `title`). `Title => ''` leaves the box untitled either way.
 
 **Layout.** The dates, the filters and the Refresh button are in a row
-above the chart; the "Show Titles" checkbox (if any) and the TSV button
-are under it, on the right. `Legend` places the chart's legend: `top`,
+above the chart. Under it, a closed "Options" section (an HTML
+`<details>`) holds the downloads: the image's "Show Headers" and
+Light/Dark choices, PNG and TSV (see Downloads). 
+`Legend` places the chart's legend: `top`,
 `bottom` (the default), `left` or `right`, as in Chart.js; anything else is
-`bottom`. (6.0.0 always put the legend on top: `Legend => 'top'` keeps
-it there.)
+`bottom`. A pie or doughnut with its legend `left` or `right` has the
+legend right beside it, the two centred together, rather than the pie in
+the middle of the box and the legend at its edge.
 
-**Titles on the chart.** `CanvasTitle => 1` also draws the box's title on
-the chart itself, with the period under it (e.g. "2025-12-01 to
-2026-12-01", updated whenever the dates change). The box keeps its own
-title as well. The chart area grows by the room the titles take (the box
-measures it: about 39px with the legend at the bottom and Chart.js's
-default font), so the plot keeps the size it has without them. Because
-they're on the chart, they're part of the chart image in emailed
-dashboards, so the image says what it is and which period it covers even
-on its own. With no title (`Title => ''` and no chart `title`), only the
-period is drawn.
-
-`CanvasTitleToggle => 1` adds a "Show Titles" checkbox under the chart,
-checked if `CanvasTitle` is on. Switching it shows or hides the
-titles at once, without reloading the data, and the box grows or shrinks
-to match. Like the filters, it isn't remembered: each page load starts
-from `CanvasTitle`. In an emailed dashboard the checkbox, like the date
-fields, doesn't work; the image follows `CanvasTitle`.
+**Titles.** The box's heading is the chart's title, on the dashboard and
+in emailed dashboards; the chart itself has none. The downloaded PNG can
+have the title and period drawn on it (see Downloads).
 
 **Filters.** Each of the chart's filters is a dropdown next to the dates,
 starting on the component's `Filters` choice, else the filter's default;
@@ -592,7 +580,26 @@ its scale numbers, tooltips and line tags (default: the box's
 period to period, e.g. `Max => 5` for a rate (as a percent) that's never
 over 5%. `Min` defaults to 0 for this.
 
-**Download (TSV).** The TSV button under the chart downloads the chart's
+**Downloads.** The box's options (under the chart) have two downloads.
+
+The **PNG** button saves the chart as an image: what the box shows (the
+legend, the reference lines, the datasets and lines that are switched
+on), 1200 pixels wide and as tall as the chart's proportions make it, so
+it's sharp whatever the box's size. With **Show Headers** checked (as it
+starts) the image has the box's title and the period at the top (e.g.
+"2025-12-01 to 2026-12-01"), the plot keeping its size; unchecked, it has
+neither. With no title (`Title => ''` and no chart `title`), only the
+period. A pie's image is cut to the pie, its legend and the titles (with
+a small margin, the titles centred over them) and that is drawn 1200
+pixels wide, so it has no wide empty sides. The
+**Light** and **Dark** choice beside it sets the image's background,
+starting on the page's own: in that mode the image looks as the box does
+on the screen, on the card's colour; in the other the text and gridlines
+are drawn in that mode's colours (light: white, Chart.js's grey text;
+dark: `#212529`, the example dark theme's text and gridlines). The file is
+named like the TSV, e.g. `returns-top-skus_div2_2025-11-18_2026-11-18.png`.
+
+The **TSV** button downloads the chart's
 data as a spreadsheet, for whatever dates and filters are in the box when
 it's clicked (the Helper with `Format=tsv`). The file is named
 `<chart>_<filter choices>_<start>_<end>.tsv`, e.g.
@@ -624,8 +631,7 @@ period → #1 sku   → #1 → #2 sku   → #2 → All other SKUs
   where the chart draws 0. A NULL from the database is empty too.
 - **No reference lines**: they're worked out from the data, not data.
 
-`Download => 0` leaves the button out. The data is no less reachable
-without it: anyone who can draw the chart can call the Helper.
+`Download => 0` leaves the download buttons out.
 
 Then add its name to `$HomepageComponents`. Copy RT's default list from
 `RT_Config.pm` and append it:
@@ -793,8 +799,8 @@ gets the two dates as `YYYY-MM-DD`.
   `allow` refused, 400 bad dates or filter choice, 500 a problem in the chart's definition,
   502 the query failed. 500 and 502 are logged.
 - **Emailed dashboards** (`$EmailDashboardIncludeCharts`): the chart is
-  captured as an image, segment labels included (and with `CanvasTitle`,
-  the title and period). The email uses the default period and the
+  captured as an image, segment labels included, under the box's title.
+  The email uses the default period and the
   component's filter choices; the fields appear but don't work. The
   image's width is the mailer's headless browser window (RT's
   `@ChromeLaunchArguments` `--window-size`, default 2560x1440): a
@@ -835,7 +841,10 @@ shown in the box, one per line, and cleared by the next; the close button
 hides them for the rest of the page view, reloads included. Data without a
 `layout` (on the first draw or a reload) is an error, with nothing drawn.
 A click on "All other SKUs" in the legend hides it (in every ring), and the same data as a bar chart is
-unchanged. It needs RT's static files (RTPATH) and Playwright, but not a
+unchanged. With the legend at the side (left or right) it sits beside the
+pie, the two centred together and the pie as large as the height allows,
+and its entries can still be clicked; at the bottom it is unchanged. It
+needs RT's static files (RTPATH) and Playwright, but not a
 running RT:
 
     RTPATH=/opt/rt6 node claude-tests/pie.js
@@ -852,8 +861,12 @@ there, `hidden` and `Lines => 0` starting off); a line chart on two value
 axes (each dataset on its axis in its colour, the right axis without its
 own gridlines, both titles and number formats, the tooltip's format, lines
 on the right axis, hiding a dataset taking its lines); one dataset
-coloured bar by bar; the legend at each position; the canvas titles and
-their "Show Titles" checkbox keeping the plot's size:
+coloured bar by bar; the legend at each position; no titles on the box
+(any CanvasTitle ignored); the PNG download (1200 pixels wide in the
+chart's proportions, its name, each background, "Show Headers" adding the
+titles with the plot keeping its size or leaving them out, hidden
+datasets left out, a pie cut to its content with the titles centred over
+it, and the box on the screen unchanged afterwards):
 
     RTPATH=/opt/rt6 node claude-tests/charts.js
 

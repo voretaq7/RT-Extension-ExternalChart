@@ -18,16 +18,22 @@
  * each segment's or point's value. The TSV button gets the same query, with
  * Format=tsv, when it's clicked.
  *
- * titles (only with CanvasTitle or CanvasTitleToggle): { text, show,
- * start, end } -- the chart's title and the period (as a subtitle, kept up
- * to date on each redraw) drawn on the canvas while `show`. The chart's
- * container grows by the room they take, so the plot keeps the size it has
- * without them. The
- * "Show Titles" checkbox (`<id>-titles`, under the chart) switches them
- * without a reload.
+ * titles (with the downloads): { text, start, end } -- the chart's title
+ * and the period (as a subtitle, kept up to date on each redraw), drawn
+ * on the PNG with "Show Headers", never on the box (its own heading is the
+ * title). The image grows by the room they take, so the plot keeps its
+ * size.
  *
  * legend: the legend's position, top | bottom | left | right (default
  * bottom).
+ *
+ * The PNG button (`<id>-png`, in the box's options under the chart) saves
+ * the chart as an image: as drawn on the screen (the legend, the reference
+ * lines, the datasets shown), with the titles if "Show Headers"
+ * (`<id>-headers`) is checked, 1200 pixels wide and as tall as that makes
+ * it (a pie's cut to the pie, its legend and the titles, centred), on a
+ * background in the Light or Dark choice beside it (`<id>-mode`, starting
+ * on the page's own). See exportPNG.
  */
 (function () {
     'use strict';
@@ -89,6 +95,31 @@
             if (c && c[3] > 0) return c.slice(0, 3);
         }
         return [255, 255, 255];
+    }
+
+    // Light or dark, as text colour judges it: [r, g, b] darker than 150.
+    function isDark(rgb) { return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] <= 150; }
+
+    // The PNG's width, in pixels; its height keeps the chart's proportions.
+    var EXPORT_WIDTH = 1200;
+
+    // How an image in the other mode than the page's is drawn: its
+    // background, and Chart.js's text, gridline and axis border colours
+    // (as the example dark theme sets them) and the gap between wedges.
+    // In the page's own mode the image is as the screen shows it.
+    var LOOKS = {
+        light: { background: [255, 255, 255], color: '#666', grid: 'rgba(0, 0, 0, 0.1)', border: 'rgba(0, 0, 0, 0.1)', arc: '#fff' },
+        dark:  { background: [33, 37, 41], color: '#B2B6BA', grid: 'rgba(255, 255, 255, 0.15)', border: 'rgba(255, 255, 255, 0.25)', arc: '#212529' }
+    };
+
+    // A file name as the TSV download's (RT::Extension::ExternalChart's
+    // TSV): CHART_CHOICES_START_END, the filter choices in filter-name
+    // order, anything but letters, digits, _ . and - as -.
+    function fileName(chart, shown) {
+        var filters = shown.filters || {};
+        var parts = [chart].concat(Object.keys(filters).sort().map(function (k) { return filters[k]; }), [shown.start, shown.end]);
+        return parts.filter(function (p) { return p !== undefined && p !== null; })
+                    .join('_').replace(/[^A-Za-z0-9_.-]+/g, '-');
     }
 
     // Reference line tags: each displayed line's value in an arrow-shaped
@@ -282,6 +313,36 @@
         }
     };
 
+    // Pie and doughnut with the legend at the side: Chart.js centres the
+    // pie in all the room the legend leaves, so a wide box puts space
+    // between them. After the layout, the plot area is made the pie's own
+    // size, the legend put beside it (as far from it as Chart.js had the
+    // legend from the plot), and what's drawn -- the pie and the legend's
+    // entries, not the padding around them in the legend's box -- centred
+    // in the box, where Chart.js centres the titles too. The legend's click
+    // areas follow (Chart.js works them out after the layout).
+    var compactPie = {
+        id: 'externalChartCompactPie',
+        afterLayout: function (chart) {
+            var legend = chart.legend, a = chart.chartArea;
+            if (!legend || !legend.options || !legend.options.display || !a) return;
+            var pos = legend.options.position;
+            if (pos !== 'left' && pos !== 'right') return;
+            var w = a.right - a.left, d = Math.min(w, a.bottom - a.top);
+            if (w - d < 1) return;
+            var lw = legend.right - legend.left;
+            var pad = Math.min(lw / 2, (legend.options.labels && legend.options.labels.padding) || 0);
+            var gap = Math.max(0, pos === 'right' ? legend.left - a.right : a.left - legend.right);
+            var from = Math.min(a.left, legend.left), to = Math.max(a.right, legend.right);
+            var drawn = d + gap + lw - pad;                 // the pie's left to the entries' right, or the reverse
+            var x = (from + to) / 2 - drawn / 2;
+            if (pos === 'right') { a.left = x; a.right = x + d; legend.left = a.right + gap; }
+            else { legend.left = x - pad; a.left = legend.left + lw + gap; a.right = a.left + d; }
+            legend.right = legend.left + lw;
+            a.width = d;
+        }
+    };
+
     // SegmentLabels: draw each bar segment's name inside it when it fits.
     // Drawn on the canvas, so it is in emailed dashboards too.
     //
@@ -390,12 +451,12 @@
             warningsClosed = true;
             warnBox.hidden = true;
         });
-        var titlesBox = document.getElementById(cfg.id + '-titles');
+        var headersBox = document.getElementById(cfg.id + '-headers');
         if (!box || !canvas || typeof Chart === 'undefined') return;
 
-        // The canvas titles (CanvasTitle): the chart's title and the period.
-        // The container's own height (the box's Height) is the plot's; the
-        // titles' height is added to it while they're shown.
+        // The titles (the PNG's "Show Headers"): the chart's title and the
+        // period. The container's own height (the box's Height) is the
+        // plot's; the titles' height is added to it while they're drawn.
         var titles     = cfg.titles || null;
         var container  = canvas.parentNode;
         var baseHeight = parseFloat(container.style.height) || container.offsetHeight;
@@ -439,7 +500,11 @@
             return Object.prototype.hasOwnProperty.call(lineOff, line.label) ? lineOff[line.label] : !!(cfg.linesOff || line.hidden);
         }
 
+        // The period and filter choices the chart shows (the data's), for the
+        // image's file name.
+        var shown = {};
         function apply(chart, data) {
+            if (data.start || data.end) shown = { start: data.start, end: data.end, filters: data.filters };
             if (round) data = pieData(data);
             var single = data.datasets.length === 1;
             lines = withLines ? (data.lines || []) : [];
@@ -496,8 +561,8 @@
             }
         }
 
-        // Show or hide the canvas titles, keeping the plot the size it has
-        // without them: lay the chart out at the box's Height without and
+        // Draw the titles or not (only ever for the PNG), keeping the plot
+        // the size it has without them: lay the chart out at the box's Height without and
         // with them, and grow the container by the difference. Measured,
         // not computed from the fonts: the room the titles take depends on
         // the rest of the layout (with nothing else above the plot, Chart.js
@@ -524,7 +589,6 @@
                 }
             }
         }
-        function showTitles(on) { titlesOn = !!on; fitTitles(); }
 
         // Reference lines: a dashed line across the value axis per line,
         // in its colour (#RRGGBBAA, so partly transparent by default), with
@@ -625,7 +689,7 @@
 
         var chart = new Chart(canvas, {
             type: type,
-            plugins: (cfg.segmentLabels && type === 'bar' ? [segmentLabels] : []).concat(withLines ? [lineTags] : []),
+            plugins: (cfg.segmentLabels && type === 'bar' ? [segmentLabels] : []).concat(withLines ? [lineTags] : [], round ? [compactPie] : []),
             data: { labels: [], datasets: [] },
             options: {
                 maintainAspectRatio: false,
@@ -661,8 +725,7 @@
             firstData = { labels: [], datasets: [], lines: [] };
         }
         apply(chart, firstData);
-        if (titles) showTitles(titles.show);
-        else chart.update('none');
+        chart.update('none');
 
         // The data's warnings (e.g. a definition the server reads another
         // way), one per line, unless closed.
@@ -728,8 +791,7 @@
                 showError('');
                 showWarnings(data.warnings);
                 apply(chart, data);
-                // With titles shown, refit them to the new data (no animation then).
-                if (titlesOn) fitTitles(); else chart.update();
+                chart.update();
             }).catch(function (e) {
                 if (e.name !== 'AbortError') showError(e.message);
             }).finally(function () {
@@ -750,7 +812,6 @@
             });
         }
 
-        if (titlesBox && titles) titlesBox.addEventListener('change', function () { showTitles(titlesBox.checked); });
 
         // The TSV button downloads what the fields say now.
         var download = document.getElementById(cfg.id + '-download');
@@ -758,6 +819,155 @@
             var query = formQuery();
             query.set('Format', 'tsv');
             download.href = RT.Config.WebPath + '/Helpers/ExternalChartData?' + query.toString();
+        });
+
+        // The image: the chart as on the screen, drawn again for a moment at
+        // EXPORT_WIDTH pixels across (a higher pixel ratio: the same layout,
+        // only sharper) and, for the other mode than the page's, in that
+        // mode's colours; then copied onto its background and put back as
+        // it was. All in one task, so the screen never shows the change.
+        // A pie's image: the part of the canvas with the pie, its legend
+        // and the titles, plus a margin, centred on the canvas (where
+        // Chart.js centres the titles and compactPie the pie and legend),
+        // so the titles stay centred over them. { left, right }, in the
+        // chart's own (CSS) pixels.
+        var CROP_MARGIN = 16;
+        function pieSpan() {
+            var mid = chart.width / 2, half = 0;
+            var reach = function (left, right) { half = Math.max(half, mid - left, right - mid); };
+            chart.data.datasets.forEach(function (ds, i) {
+                var meta = chart.getDatasetMeta(i);
+                if (meta.hidden) return;
+                meta.data.forEach(function (arc) { if (arc && arc.outerRadius) reach(arc.x - arc.outerRadius, arc.x + arc.outerRadius); });
+            });
+            var legend = chart.legend;
+            if (legend && legend.options.display) (legend.legendHitBoxes || []).forEach(function (h) { reach(h.left, h.left + h.width); });
+            var ctx = chart.ctx, h = Chart.helpers;
+            ['title', 'subtitle'].forEach(function (k) {
+                var o = chart.options.plugins[k];
+                if (!o || !o.display || !o.text) return;
+                ctx.save();
+                ctx.font = h && h.toFont ? h.toFont(o.font).string : ctx.font;
+                var w = ctx.measureText(String(o.text)).width;
+                ctx.restore();
+                reach(mid - w / 2, mid + w / 2);
+            });
+            if (!half) return null;
+            half += CROP_MARGIN;
+            return { left: Math.max(0, mid - half), right: Math.min(chart.width, mid + half) };
+        }
+
+        function exportPNG(mode, headers) {
+            var page = backgroundOf(canvas);
+            // The image's titles as "Show Headers" says (the box's put back after).
+            var screenTitles = titlesOn, imageTitles = !!(titles && headers && (titles.text || periodText()));
+            var look = (mode === 'dark') === isDark(page) ? null : LOOKS[mode === 'dark' ? 'dark' : 'light'];
+            var background = look ? look.background : page;
+            var d = Chart.defaults, arc = d.elements && d.elements.arc;
+            var saved = { color: d.color, grid: d.scale.grid.color, border: d.scale.border.color, arc: arc && arc.borderColor,
+                          under: chart.$externalChart.background, ratio: chart.options.devicePixelRatio };
+            var out = document.createElement('canvas');
+            // The chart's own colour settings changed for the image, each
+            // put back as it was: removed if it wasn't set, or, with
+            // `before`, set to the colour in use before. By its path from
+            // the chart's options, looked up again when put back: Chart.js
+            // rebuilds a scale's options object on each update (copying the
+            // defaults' colours into it, so the defaults alone don't reach
+            // them).
+            var undo = [];
+            function at(path) {
+                var keys = path.split('.'), last = keys.pop(), obj = chart.config.options;
+                keys.forEach(function (k) { if (!obj[k]) obj[k] = {}; obj = obj[k]; });
+                return { obj: obj, key: last };
+            }
+            function set(path, value, before) {
+                var p = at(path), had = Object.prototype.hasOwnProperty.call(p.obj, p.key), old = p.obj[p.key];
+                p.obj[p.key] = value;
+                undo.push(function () {
+                    var q = at(path);
+                    if (had) q.obj[q.key] = old;
+                    else if (before !== undefined) q.obj[q.key] = before;
+                    else delete q.obj[q.key];
+                });
+            }
+            try {
+                if (look) {
+                    d.color = look.color;
+                    d.scale.grid.color = look.grid;
+                    d.scale.border.color = look.border;
+                    if (arc) arc.borderColor = look.arc;
+                    // The chart's options as given (chart.options resolves
+                    // them, calling the scriptable ones as it reads).
+                    var o = chart.config.options;
+                    Object.keys(o.scales || {}).forEach(function (id) {
+                        var sc = o.scales[id], now = (chart.scales[id] || {}).options || {};
+                        var was = function (k) { var v = now[k] && now[k].color; return typeof v === 'string' ? v : undefined; };
+                        // The value axes' numbers are tickColour's (the defaults' colour).
+                        if (!(sc.ticks && typeof sc.ticks.color === 'function')) set('scales.' + id + '.ticks.color', look.color, was('ticks'));
+                        set('scales.' + id + '.title.color', look.color, was('title'));
+                        set('scales.' + id + '.grid.color', look.grid, was('grid'));
+                        set('scales.' + id + '.border.color', look.border, was('border'));
+                    });
+                    set('plugins.title.color', look.color);
+                    set('plugins.subtitle.color', look.color);
+                    set('plugins.legend.labels.color', look.color);
+                }
+                chart.$externalChart.background = background;
+                if (titles && imageTitles !== screenTitles) { titlesOn = imageTitles; fitTitles(); }
+                // A pie's image is cut to its content; that part is drawn
+                // EXPORT_WIDTH pixels across.
+                var span = round ? pieSpan() : null;
+                var across = span ? span.right - span.left : chart.width;
+                chart.options.devicePixelRatio = EXPORT_WIDTH / across;
+                chart.resize();
+                chart.update('none');
+                var scale = canvas.width / chart.width;
+                out.width = Math.round(across * scale);
+                out.height = canvas.height;
+                var ctx = out.getContext('2d');
+                ctx.fillStyle = 'rgb(' + background.join(',') + ')';
+                ctx.fillRect(0, 0, out.width, out.height);
+                ctx.drawImage(canvas, span ? Math.round(span.left * scale) : 0, 0, out.width, out.height, 0, 0, out.width, out.height);
+            } finally {
+                undo.reverse().forEach(function (f) { f(); });
+                d.color = saved.color;
+                d.scale.grid.color = saved.grid;
+                d.scale.border.color = saved.border;
+                if (arc) arc.borderColor = saved.arc;
+                chart.$externalChart.background = saved.under;
+                chart.options.devicePixelRatio = saved.ratio;
+                chart.resize();
+                chart.update('none');
+                if (titles && titlesOn !== screenTitles) { titlesOn = screenTitles; fitTitles(); }
+            }
+            return out;
+        }
+
+        // The PNG button: saves the image, named as the TSV would be.
+        var png = document.getElementById(cfg.id + '-png');
+        var modes = document.getElementsByName(cfg.id + '-mode');
+        // The Light/Dark choice starts on the page's own mode.
+        var pageMode = isDark(backgroundOf(canvas)) ? 'dark' : 'light';
+        Array.prototype.forEach.call(modes, function (r) { r.checked = r.value === pageMode; });
+        if (png) png.addEventListener('click', function () {
+            var mode = pageMode;
+            Array.prototype.forEach.call(modes, function (r) { if (r.checked) mode = r.value; });
+            var name = fileName(cfg.chart, shown) + '.png';
+            var image = exportPNG(mode, headersBox ? headersBox.checked : true);
+            var save = function (url) {
+                var a = document.createElement('a');
+                a.href = url;
+                a.download = name;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            };
+            if (image.toBlob) image.toBlob(function (blob) {
+                var url = URL.createObjectURL(blob);
+                save(url);
+                setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+            }, 'image/png');
+            else save(image.toDataURL('image/png'));
         });
 
         if (cfg.refresh > 0) timer = setInterval(function () { load(true); }, cfg.refresh * 1000);

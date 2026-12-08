@@ -2,8 +2,9 @@
 // stacked and grouped bars of ranked data with the "other" layer, segment
 // labels, a values line chart on two value axes with their number formats,
 // reference lines (drawn, tagged, in the legend, switched off and on, off
-// from the start), the legend's positions, and the canvas titles with their
-// "Show Titles" checkbox. The chart data and reference lines are made by the
+// from the start), the legend's positions, no titles on the box, and the
+// PNG download (size, name, Light and Dark backgrounds, "Show Headers", a
+// pie cut to its content, what's in it). The chart data and reference lines are made by the
 // module's own code (_ToChart, _ToLines; RT stubbed, no database), and drawn
 // by RT's own Chart.js and colour scheme plugin (from RTPATH) with this
 // extension's JavaScript and annotation plugin. No running RT is needed.
@@ -79,7 +80,14 @@ const boxes = [
   ['legend-left',  { type: 'bar', stacked: true, legend: 'left' }, 'ranked'],
   ['legend-right', { type: 'bar', stacked: true, legend: 'right' }, 'ranked'],
   ['titled',    { type: 'bar', stacked: true, titles: { text: 'Returns: top SKUs', show: true, start: '2025-12-01', end: '2026-02-28' } }, 'ranked', true],
+  // The PNG download: [id, options, data, "Show Headers" checkbox, PNG button, page background].
+  ['png',       { type: 'bar', stacked: true, titles: { text: 'Returns: top SKUs', show: true, start: '2025-12-01', end: '2026-02-28' } }, 'ranked', true, true],
+  ['png-plain', { type: 'bar', stacked: true, titles: { text: 'Plain box', show: false, start: '2025-12-01', end: '2026-02-28' } }, 'ranked', true, true],
+  ['png-pie',   { type: 'pie', legend: 'right', titles: { text: 'Rings', start: '2025-12-01', end: '2026-02-28' } }, 'ranked', true, true],
+  ['png-dark',  { type: 'bar', stacked: true }, 'ranked', false, true, 'rgb(30, 32, 40)'],
 ];
+// The period and filter choices the helper echoes, for the image's file name.
+const shownAs = { start: '2025-12-01', end: '2026-02-28', filters: { region: 'east', division: 'div2' } };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'externalchart-charts-'));
 for (const [from, to] of [[`${RTPATH}/share/static/js/chart.min.js`, 'chart.min.js'],
                           [`${RTPATH}/share/static/js/chartjs-plugin-colorschemes.min.js`, 'colorschemes.js'],
@@ -92,24 +100,31 @@ fs.writeFileSync(path.join(dir, 'page.html'), `<!doctype html><html><head><meta 
 // Every string drawn on a canvas, by canvas id (segment names, line tags, titles).
 window.drawnText = {};
 var fillText = CanvasRenderingContext2D.prototype.fillText;
-CanvasRenderingContext2D.prototype.fillText = function (t) { var id = this.canvas.id; (drawnText[id] = drawnText[id] || []).push(String(t)); return fillText.apply(this, arguments); };
+// And, for the PNG checks, each string's colour.
+window.drawnStyle = {};
+CanvasRenderingContext2D.prototype.fillText = function (t) { var id = this.canvas.id; (drawnText[id] = drawnText[id] || []).push(String(t));
+  (drawnStyle[id] = drawnStyle[id] || []).push([String(t), String(this.fillStyle)]); return fillText.apply(this, arguments); };
 </script>
 </head><body style="width:900px;font-family:sans-serif">
-${boxes.map(([id, , , toggle]) => `<div class="external-chart-box" id="${id}">
+${boxes.map(([id, , , toggle, png, bg]) => `<div class="external-chart-box" id="${id}"${bg ? ` style="background:${bg}"` : ''}>
   <div class="chart-wrapper"><div class="chart" style="position:relative;height:300px"><canvas id="${id}-canvas"></canvas></div></div>
-  ${toggle ? `<input type="checkbox" id="${id}-titles" checked>` : ''}</div>`).join('\n')}
+  ${toggle ? `<input type="checkbox" id="${id}-headers" checked>` : ''}
+  ${png ? `<input type="radio" name="${id}-mode" id="${id}-mode-light" value="light" checked><input type="radio" name="${id}-mode" id="${id}-mode-dark" value="dark">
+  <button type="button" id="${id}-png">PNG</button>` : ''}</div>`).join('\n')}
 <script>
 var all = ${J(data)}, base = ${J(base)};
 ${J(boxes)}.forEach(function (b) {
-  ExternalChart.init(Object.assign({}, base, b[1], { id: b[0], chart: b[0], height: 300, data: JSON.parse(JSON.stringify(all[b[2]])) }));
+  var data = JSON.parse(JSON.stringify(all[b[2]]));
+  if (b[4]) Object.assign(data, ${J(shownAs)});
+  ExternalChart.init(Object.assign({}, base, b[1], { id: b[0], chart: b[0], height: 300, data: data }));
 });
 </script></body></html>`);
 
 (async () => {
   const b = await chromium.launch(Object.assign({ args: ['--no-sandbox'] }, process.env.CHROME ? { executablePath: process.env.CHROME } : {}));
   try {
-    const page = await b.newPage({ viewport: { width: 900, height: 3400 } });
-    const errors = []; page.on('pageerror', e => errors.push(e.message));
+    const page = await b.newPage({ viewport: { width: 900, height: 5000 } });
+    const errors = []; page.on('pageerror', e => { errors.push(e.message); if (process.env.DEBUG) console.log('PAGEERROR', e.message, e.stack); });
     await page.goto('file://' + path.join(dir, 'page.html'));
     await page.waitForFunction(n => [...document.querySelectorAll('canvas')].filter(c => Chart.getChart(c)).length === n, boxes.length);
     await page.waitForTimeout(1200);
@@ -192,18 +207,141 @@ ${J(boxes)}.forEach(function (b) {
       ok(p.position === pos && where, `21. Legend => '${pos}': the legend ${pos === 'top' || pos === 'bottom' ? (pos === 'top' ? 'above' : 'below') : 'to the ' + pos + ' of'} the plot`, p);
     }
 
-    // ------------------------------------------------ the canvas titles and their checkbox
+    // ------------------------------------------------ the canvas titles (and "Show Headers", which is only for the PNG)
     const titled = () => chart('titled', c => ({ title: c.options.plugins.title.display ? c.options.plugins.title.text : null,
       sub: c.options.plugins.subtitle.display ? c.options.plugins.subtitle.text : null, plot: Math.round(c.chartArea.bottom - c.chartArea.top), height: c.height }));
     let ti = await titled();
-    ok(ti.title === 'Returns: top SKUs' && ti.sub === '2025-12-01 to 2026-02-28', '22. CanvasTitle: the title and the period drawn on the chart', ti);
-    await page.click('#titled-titles'); await page.waitForTimeout(1000);
+    ok(ti.title === null && ti.sub === null && ti.height === 300,
+      '22. no titles on the box, even with an old CanvasTitle\'s settings ({ show: true }): its heading is the title', ti);
+    await page.click('#titled-headers'); await page.waitForTimeout(800);
     const off = await titled();
-    ok(off.title === null && off.sub === null && Math.abs(off.plot - ti.plot) <= 2 && off.height < ti.height,
-      '23. unticking "Show Titles": both gone, the canvas shorter by their height, the plot the same size', [ti, off]);
-    await page.click('#titled-titles'); await page.waitForTimeout(1000);
+    ok(J(off) === J(ti), '23. unticking "Show Headers": the box unchanged (it\'s for the PNG only)', [ti, off]);
+    await page.click('#titled-headers'); await page.waitForTimeout(800);
     const on = await titled();
-    ok(on.title === ti.title && Math.abs(on.height - ti.height) <= 2, '24. ... ticking it again brings them back', on);
+    ok(J(on) === J(ti), '24. ... and ticking it again', on);
+
+    // ------------------------------------------------ the PNG download
+    // Click a box's PNG button (after choosing a mode) and catch the file.
+    const exportPNG = async (id, mode) => {
+      if (mode) await page.check(`#${id}-mode-${mode}`);
+      const [dl] = await Promise.all([page.waitForEvent('download'), page.click(`#${id}-png`)]);
+      return { name: dl.suggestedFilename(), bytes: fs.readFileSync(await dl.path()) };
+    };
+    // The image, decoded by the browser: its size, a corner's colour, and how
+    // many pixels are (nearly) each of some colours.
+    const look = (bytes, colours) => page.evaluate(([b64, colours]) => new Promise(done => {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+        const px = x.getImageData(0, 0, c.width, c.height).data;
+        const counts = colours.map(() => 0);
+        for (let i = 0; i < px.length; i += 4)
+          colours.forEach((k, j) => { if (Math.abs(px[i] - k[0]) <= 3 && Math.abs(px[i + 1] - k[1]) <= 3 && Math.abs(px[i + 2] - k[2]) <= 3) counts[j]++; });
+        // The first and last columns with anything but the background (the corner's colour).
+        const bg = px.slice(0, 3), differs = i => Math.abs(px[i] - bg[0]) > 8 || Math.abs(px[i + 1] - bg[1]) > 8 || Math.abs(px[i + 2] - bg[2]) > 8;
+        let first = -1, last = -1;
+        for (let x = 0; x < c.width && first < 0; x++) for (let y = 0; y < c.height; y++) if (differs((y * c.width + x) * 4)) { first = x; break; }
+        for (let x = c.width - 1; x >= 0 && last < 0; x--) for (let y = 0; y < c.height; y++) if (differs((y * c.width + x) * 4)) { last = x; break; }
+        done({ width: img.width, height: img.height, corner: Array.from(px.slice(0, 4)), counts, first, last });
+      };
+      img.src = 'data:image/png;base64,' + b64;
+    }), [bytes.toString('base64'), colours]);
+    const GREY = [200, 200, 200], LIGHT_TEXT = [102, 102, 102], DARK_TEXT = [178, 182, 186];
+    const onScreen = id => chart(id, c => ({ w: c.canvas.width, h: c.canvas.height, cw: c.width, ch: c.height, ratio: c.options.devicePixelRatio,
+      color: Chart.defaults.color, grid: Chart.defaults.scale.grid.color, under: c.$externalChart.background,
+      // The options as given (as merged by Chart.js), not resolved: reading a resolved scriptable colour calls it.
+      axes: Object.entries(c.config.options.scales || {}).map(([id, o]) => [id, o.ticks && o.ticks.color, o.grid && o.grid.color, o.border && o.border.color, o.title && o.title.color]
+        .map(v => typeof v === 'function' ? 'function' : v === undefined ? null : v)),
+      plugins: ['title', 'subtitle'].map(k => (c.config.options.plugins[k] || {}).color || null)
+        .concat([((c.config.options.plugins.legend || {}).labels || {}).color || null]) }));
+
+    const before = await onScreen('png');
+    let f = await exportPNG('png');
+    let im = await look(f.bytes, [GREY, LIGHT_TEXT, DARK_TEXT]);
+    const shownGrey = im.counts[0];
+    ok(f.bytes.slice(1, 4).toString() === 'PNG' && f.name === 'png_div2_east_2025-12-01_2026-02-28.png',
+      '26. PNG: a PNG file, named as the TSV is (chart, filter choices by filter name, start, end)', f.name);
+    ok(im.width === 1200 && im.height > Math.round(before.ch * 1200 / before.cw) + 20,
+      `27. ... 1200 pixels wide, the chart's proportions plus the headers' room (${before.cw}x${before.ch} on the screen: ${im.width}x${im.height})`, im);
+    ok(J(im.corner) === J([255, 255, 255, 255]) && im.counts[1] > 50 && im.counts[2] === 0,
+      '28. ... on a light page, Light (its default): a white background, Chart.js\'s grey text', im);
+    ok(im.counts[0] > 1000, '29. ... "All other SKUs" (grey) in it', im.counts);
+    const afterExport = await onScreen('png');
+    ok(J(afterExport) === J(before), '30. ... and the box on the screen as it was (canvas size, pixel ratio, Chart.js colours, each axis\'s colours)', [before, afterExport]);
+
+    await page.check('#png-mode-dark');
+    await page.evaluate(() => { drawnStyle['png-canvas'] = []; });
+    f = await exportPNG('png');
+    im = await look(f.bytes, [DARK_TEXT]);
+    // The legend's labels as drawn: the image first (dark), then the screen again (light).
+    const styles = await page.evaluate(() => drawnStyle['png-canvas']);
+    const legendStyles = styles.filter(x => x[0] === 'All other SKUs').map(x => x[1]);
+    const xStyles = styles.filter(x => x[0] === '2025-12').map(x => x[1]);
+    const titleStyles = styles.filter(x => x[0] === 'Returns: top SKUs').map(x => x[1]);
+    ok(J(im.corner) === J([33, 37, 41, 255]) && im.counts[0] > 50 && im.width === 1200
+       && legendStyles.length >= 2 && legendStyles[0] === '#b2b6ba' && legendStyles[legendStyles.length - 1] === '#666666',
+      '31. Dark on a light page: a dark background (#212529), the text in the dark theme\'s colour (then the screen\'s again)', { corner: im.corner, legendStyles });
+    ok(xStyles.length >= 2 && xStyles[0] === '#b2b6ba' && xStyles[xStyles.length - 1] === '#666666'
+       && titleStyles.length >= 2 && titleStyles[0] === '#b2b6ba' && titleStyles[titleStyles.length - 1] === '#666666',
+      '31a. ... the x axis\'s labels and the canvas title too (Chart.js keeps a scale\'s colours: set on the chart for the image)', { xStyles, titleStyles });
+    ok(J(await onScreen('png')) === J(before), '32. ... the box on the screen still as it was (the light colours back, on every axis, the titles and the legend too)', await onScreen('png'));
+
+    // "Show Headers": the image's titles, whatever the box shows. Titles drawn
+    // while exporting (the export draws, then the screen is drawn again).
+    const titleDrawn = async (id, text, fn) => {
+      await page.evaluate(id => { drawnStyle[id + '-canvas'] = []; }, id);
+      const r = await fn();
+      return { r, n: (await page.evaluate(id => drawnStyle[id + '-canvas'], id)).filter(x => x[0] === text).length };
+    };
+    const withTitles = im.height;
+    await page.click('#png-headers'); await page.waitForTimeout(300);
+    let td = await titleDrawn('png', 'Returns: top SKUs', () => exportPNG('png', 'light'));
+    im = await look(td.r.bytes, [GREY]);
+    const shown = await onScreen('png');
+    ok(J(shown) === J(before) && im.height < withTitles && Math.abs(im.height - Math.round(1200 * before.ch / before.cw)) <= 1 && td.n === 0,
+      `33. "Show Headers" off: the image without the titles, in the box's proportions (${im.height} high, not ${withTitles}); the box unchanged`, { image: im.height, withTitles, drawn: td.n });
+    await page.click('#png-headers'); await page.waitForTimeout(300);
+
+    const plain = await onScreen('png-plain');
+    td = await titleDrawn('png-plain', 'Plain box', () => exportPNG('png-plain', 'light'));
+    im = await look(td.r.bytes, [GREY]);
+    const plainAfter = await onScreen('png-plain');
+    const plainShown = await chart('png-plain', c => c.options.plugins.title.display);
+    ok(td.n > 0 && im.height > Math.round(plain.ch * 1200 / plain.cw) + 20 && J(plainAfter) === J(plain) && plainShown === false,
+      '33a. "Show Headers" on (the box never draws titles): the image has them, taller by their room; the box still without them', { image: im.height, box: plain, drawn: td.n });
+    const withPlainTitles = im.height;
+    await page.click('#png-plain-headers'); await page.waitForTimeout(300);
+    td = await titleDrawn('png-plain', 'Plain box', () => exportPNG('png-plain', 'light'));
+    im = await look(td.r.bytes, [GREY]);
+    ok(td.n === 0 && Math.abs(im.height - Math.round(plain.ch * 1200 / plain.cw)) <= 1 && im.height < withPlainTitles,
+      '33b. ... "Show Headers" off: the image as the box (no titles, the box\'s proportions)', { image: im.height, box: plain, drawn: td.n });
+    await clickLegend('png', 'All other SKUs');
+    f = await exportPNG('png');
+    im = await look(f.bytes, [GREY]);
+    ok(im.counts[0] < shownGrey / 20, '34. a dataset hidden in the legend ("All other SKUs"): not in the image either (only its legend box)', [im.counts[0], shownGrey]);
+    await clickLegend('png', 'All other SKUs');
+
+    // A pie (legend at the right) in a 900px box: the image cut to the pie, the legend and the titles.
+    const pie = await onScreen('png-pie');
+    td = await titleDrawn('png-pie', 'Rings', () => exportPNG('png-pie'));
+    im = await look(td.r.bytes, [GREY]);
+    const margin = [im.first, im.width - 1 - im.last];
+    ok(im.width === 1200 && im.counts[0] > 1000 && td.n > 0 && J(await onScreen('png-pie')) === J(pie),
+      '35. a pie: 1200 wide, its rings with the grey "other" wedges, its title; the box unchanged', { width: im.width, drawn: td.n });
+    ok(margin.every(m => m >= 5 && m <= 60) && Math.abs(margin[0] - margin[1]) <= 8 && im.height > Math.round(pie.ch * 1200 / pie.cw) * 1.5,
+      `35a. ... cut to its content: narrow, even margins (${margin.join(' and ')}px), not the box's empty sides (so ${im.width}x${im.height}, not the whole box's ${im.width}x${Math.round(pie.ch * 1200 / pie.cw)})`, { margin, height: im.height });
+    // The title centred over what's drawn: its middle where the content's is.
+    const titleMid = await chart('png-pie', c => { const t = c.titleBlock; return t ? (t.left + t.right) / 2 : null; });
+    const contentMid = await chart('png-pie', c => { const a = c.getDatasetMeta(0).data[0], l = c.legend; return ((a.x - a.outerRadius) + l.legendHitBoxes.reduce((m, h) => Math.max(m, h.left + h.width), 0)) / 2; });
+    ok(titleMid !== null && Math.abs(titleMid - contentMid) <= 12,
+      '35b. ... and the titles centred over the pie and its legend (Chart.js centres them on the canvas, where the pie and legend are centred too)', { titleMid, contentMid });
+
+    const darkPage = await page.evaluate(() => document.getElementById('png-dark-mode-dark').checked);
+    f = await exportPNG('png-dark');
+    im = await look(f.bytes, [DARK_TEXT]);
+    ok(darkPage && J(im.corner) === J([30, 32, 40, 255]),
+      '36. on a dark page: Dark is the default, and the image is on the page\'s own background, as the screen shows it', { darkPage, corner: im.corner });
 
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
     ok(errors.length === 0, '25. no JavaScript errors', errors);

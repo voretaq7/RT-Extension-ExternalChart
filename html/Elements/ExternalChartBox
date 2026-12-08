@@ -18,10 +18,8 @@ and how it looks:
       Lines         => 1,                         # 0: reference lines start switched off
       Filters       => { division => 'div1' },    # starting choice per filter; default: its default
       ShowFilters   => 1,                         # 1 all | 0 none | [ 'division' ]: which dropdowns
-      Download      => 1,                         # 0: no TSV (spreadsheet) button
+      Download      => 1,                         # 0: no PNG and TSV downloads
       Legend        => 'bottom',                  # top | bottom | left | right
-      CanvasTitle   => 0,                         # 1: the title and period drawn on the chart too
-      CanvasTitleToggle => 0,                     # 1: a "Show Titles" checkbox for them
       Axes          => {                          # bar/line: the value axes (optional)
           left  => { Title => loc('Shipments') },
           right => { Title => loc('Error rate'), NumberFormat => { style => 'unit', unit => 'percent' },
@@ -62,21 +60,28 @@ set (the left axis's). The two axes get the same number of steps, so
 the right axis's numbers sit on the left's gridlines (external-chart.js,
 alignTicks).
 
-CanvasTitle => 1 draws the box's title (Title, else the chart's "title")
-on the chart itself, with the period ("2025-12-01 to 2026-12-01", kept up
-to date as the dates change) under it; the box keeps its title too. The
-chart's area grows by the room they take, so the plot keeps the size it
-has without them. They are
-part of the chart's image in emailed dashboards. CanvasTitleToggle => 1
-adds a "Show Titles" checkbox under the chart, starting as CanvasTitle
-says, that shows or hides them without reloading the data.
-
 Legend places the chart's legend: top, bottom (the default), left or
-right (Chart.js's legend positions); anything else is bottom.
+right (Chart.js's legend positions); anything else is bottom. A pie or
+doughnut with its legend left or right keeps the legend beside it, the
+two centred together in the box (external-chart.js, compactPie).
 
-The TSV button under the chart (Download => 0 leaves it out) downloads the chart's numbers
-as a table (the helper's Format=tsv, laid out like RT's own spreadsheet export), for the dates and filters in the
-box when it's clicked.
+Options: a closed "Options" section under the chart (a <details>) holds
+the downloads (Download => 0 leaves it out):
+
+  - PNG: the chart as an image, as the box shows it (the legend, the
+    reference lines and datasets shown), 1200 pixels wide and as tall as
+    the chart's proportions make it, on a background as chosen beside it:
+    Light or Dark, starting on the page's own (the other one draws the
+    text and gridlines in that mode's colours). "Show Headers" (checked to
+    start with) puts the box's title (Title, else the chart's "title") and
+    the period at the top of the image, the plot keeping its size; the box
+    itself never draws them (its heading is the title). A pie's image is
+    cut to the pie, its legend and the titles, centred, before it is
+    scaled to 1200 pixels. Named as the TSV is:
+    CHART_CHOICES_START_END.png.
+  - TSV: the chart's numbers as a table (the helper's Format=tsv, laid
+    out like RT's own spreadsheet export), for the dates and filters in
+    the box when it's clicked.
 
 The chart-wrapper/chart divs let RT include the chart in emailed
 dashboards ($EmailDashboardIncludeCharts); the email shows the default
@@ -118,20 +123,28 @@ period.
   <div class="chart-wrapper"><div class="chart" style="position: relative; height: <% $Height %>px;">
     <canvas id="<% $id %>-canvas"></canvas>
   </div></div>
-% if ( $CanvasTitleToggle || $Download ) {
+% if ($Download) {
 %# Under the chart, leaving the row above to the dates and filters; outside
 %# chart-wrapper, so never part of an emailed chart image.
-  <div class="d-flex flex-wrap justify-content-end align-items-center gap-3 mt-2 external-chart-footer">
-%   if ($CanvasTitleToggle) {
-    <div class="form-check external-chart-titles-toggle">
-      <input class="form-check-input" type="checkbox" id="<% $id %>-titles" <% $CanvasTitle ? 'checked' : '' |n %> />
-      <label class="form-check-label small" for="<% $id %>-titles"><% loc('Show Titles') %></label>
+  <details class="mt-2 external-chart-options" id="<% $id %>-options">
+    <summary class="small text-body-secondary"><% loc('Options') %></summary>
+    <div class="d-flex flex-wrap justify-content-end align-items-center gap-3 mt-2 external-chart-footer">
+%#  The image's title and period (the PNG only; the box never draws them).
+      <div class="form-check external-chart-titles-toggle">
+        <input class="form-check-input" type="checkbox" id="<% $id %>-headers" checked />
+        <label class="form-check-label small" for="<% $id %>-headers"><% loc('Show Headers') %></label>
+      </div>
+%#    The image's background: external-chart.js starts it on the page's mode.
+      <div class="btn-group btn-group-sm external-chart-mode" role="group" aria-label="<% loc('Image background') %>">
+        <input type="radio" class="btn-check" name="<% $id %>-mode" id="<% $id %>-mode-light" value="light" autocomplete="off" checked />
+        <label class="btn btn-outline-secondary" for="<% $id %>-mode-light"><% loc('Light') %></label>
+        <input type="radio" class="btn-check" name="<% $id %>-mode" id="<% $id %>-mode-dark" value="dark" autocomplete="off" />
+        <label class="btn btn-outline-secondary" for="<% $id %>-mode-dark"><% loc('Dark') %></label>
+      </div>
+      <button type="button" class="btn btn-sm btn-outline-secondary external-chart-png" id="<% $id %>-png" title="<% loc('Download as an image (PNG)') %>">PNG</button>
+      <a class="btn btn-sm btn-outline-secondary external-chart-download" id="<% $id %>-download" href="<% $download %>" title="<% loc('Download as a spreadsheet (TSV)') %>">TSV</a>
     </div>
-%   }
-%   if ($Download) {
-    <a class="btn btn-sm btn-outline-secondary external-chart-download" id="<% $id %>-download" href="<% $download %>" title="<% loc('Download as a spreadsheet (TSV)') %>">TSV</a>
-%   }
-  </div>
+  </details>
 % }
 </div>
 <script type="text/javascript">
@@ -151,9 +164,7 @@ $Lines        => 1
 $Filters      => {}
 $ShowFilters  => 1
 $Download     => 1
-$CanvasTitle  => 0
 $Legend       => 'bottom'
-$CanvasTitleToggle => 0
 $Axes         => {}
 $Start        => undef
 $End          => undef
@@ -227,16 +238,18 @@ my %init = (
         lines      => $data->{lines}      || [],
         layout     => $data->{layout},
         ( defined $data->{other_index} ? ( other_index => $data->{other_index} ) : () ),
+        # The period and choices shown: the PNG's file name.
+        start      => $data->{start},
+        end        => $data->{end},
+        filters    => $data->{filters} || {},
     },
     messages      => { unreadable => loc('Could not read the chart data. Reload the page and try again.') },
 );
 
-# The canvas titles: only with CanvasTitle or its checkbox, so other boxes'
-# output is as before.
-if ( $CanvasTitle || $CanvasTitleToggle ) {
+# The titles: drawn only on the PNG, with its "Show Headers".
+if ($Download) {
     $init{titles} = {
         text  => "$Title",
-        show  => $CanvasTitle ? \1 : \0,
         start => $data->{start} // '',
         end   => $data->{end} // '',
     };

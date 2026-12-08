@@ -6,3 +6,4 @@
     display: flex; align-items: center; gap: .35em; padding-left: 0; margin-bottom: 0;
 }
 .external-chart-box .external-chart-titles-toggle .form-check-input { float: none; margin: 0; }
+.external-chart-box .external-chart-options > summary { cursor: pointer; width: fit-content; }   /* "Options", under the chart */

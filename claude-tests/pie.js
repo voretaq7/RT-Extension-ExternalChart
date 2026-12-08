@@ -91,6 +91,9 @@ const charts = [
   ['months-doughnut', 'doughnut', 'months-rank-other'], ['months-bar', 'bar', 'months-rank-other'],
   ['no-layout', 'pie'], ['no-layout-bar', 'bar', 'no-layout'], ['reload-no-layout', 'pie', 'months-rank-other'],
   ['values-other', 'pie'], ['values-other-bar', 'bar', 'by-row'], ['values-other-bars', 'bar', 'values-other'], ['reload-warnings', 'pie', 'by-row'],
+  // The legend beside the pie (Legend => right / left) or under it, in a box much wider than tall.
+  ['side-right', 'pie', 'months-rank-other', { legend: 'right' }], ['side-left', 'doughnut', 'months-rank-other', { legend: 'left' }],
+  ['side-bottom', 'pie', 'months-rank-other', { legend: 'bottom' }],
 ];
 // Rank data without a layout: an error, whatever the chart type.
 data['no-layout'] = Object.assign({}, data['months-rank-other']); delete data['no-layout'].layout;
@@ -111,14 +114,14 @@ window.fetch = function () { return Promise.resolve({ ok: true, status: 200, jso
 var all = ${J(data)};
 var base = { height: 320, refresh: 0, segmentLabels: false, linesOff: [], numberFormat: {}, scheme: 'brewer.Paired12', messages: { unreadable: 'x' }, stacked: false };
 ${J(charts)}.forEach(function (c) {
-  ExternalChart.init(Object.assign({}, base, { id: c[0], chart: c[0], type: c[1], data: JSON.parse(JSON.stringify(all[c[2] || c[0]])) }));
+  ExternalChart.init(Object.assign({}, base, { id: c[0], chart: c[0], type: c[1], data: JSON.parse(JSON.stringify(all[c[2] || c[0]])) }, c[3] || {}));
 });
 </script></body></html>`);
 
 (async () => {
   const b = await chromium.launch(Object.assign({ args: ['--no-sandbox'] }, process.env.CHROME ? { executablePath: process.env.CHROME } : {}));
   try {
-    const page = await b.newPage({ viewport: { width: 900, height: 4400 } });
+    const page = await b.newPage({ viewport: { width: 900, height: 5600 } });
     const errors = []; page.on('pageerror', e => errors.push(e.message));
     await page.goto('file://' + path.join(dir, 'page.html'));
     await page.waitForFunction(n => [...document.querySelectorAll('canvas')].filter(c => Chart.getChart(c)).length === n, charts.length);
@@ -294,6 +297,35 @@ ${J(charts)}.forEach(function (c) {
     await page.mouse.click(hit.x, hit.y); await page.waitForTimeout(1200);
     d = await drawn('by-row');
     ok(d.wedges.length === 10 && !d.wedges.some(w => w.label === 'All other SKUs'), '14. clicking "All other SKUs" in the legend hides just that wedge', d.wedges.map(w => w.label));
+
+    // ------------------------------------------------ compact: the legend beside the pie, not across the box
+    const layout = id => page.evaluate(id => { const c = Chart.getChart(id + '-canvas'), arc = c.getDatasetMeta(0).data[0];
+      const hits = c.legend.legendHitBoxes;
+      return { width: c.width, x: arc.x, r: arc.outerRadius, area: { left: c.chartArea.left, right: c.chartArea.right, top: c.chartArea.top, bottom: c.chartArea.bottom },
+               legend: { left: c.legend.left, right: c.legend.right, top: c.legend.top, bottom: c.legend.bottom },
+               // The entries as drawn (the legend's box has padding around them).
+               entries: { left: Math.min(...hits.map(h => h.left)), right: Math.max(...hits.map(h => h.left + h.width)) } }; }, id);
+    for (const [id, side] of [['side-right', 'right'], ['side-left', 'left']]) {
+      const l = await layout(id);
+      const gap = side === 'right' ? l.entries.left - (l.x + l.r) : (l.x - l.r) - l.entries.right;
+      const before = side === 'right' ? (l.x - l.r) : l.entries.left, after = side === 'right' ? l.width - l.entries.right : l.width - (l.x + l.r);
+      ok(gap >= 0 && gap <= 25 && Math.abs(before - after) <= 2 && Math.abs(2 * l.r - (l.area.bottom - l.area.top)) <= 2,
+        `45. Legend => ${side}: its entries beside the pie (${Math.round(gap)}px apart), the pie and entries centred together in the box, the pie as large as the height allows`,
+        { gap, before, after, l });
+    }
+    const lb = await layout('side-bottom');
+    ok(Math.abs(lb.x - lb.width / 2) <= 2 && lb.legend.top >= lb.area.bottom, '46. Legend => bottom: unchanged (the pie centred, the legend under it)', lb);
+    {
+      await page.evaluate(() => document.getElementById('side-right').scrollIntoView());
+      const at = await page.evaluate(() => { const c = Chart.getChart('side-right-canvas'), i = c.legend.legendItems.findIndex(x => x.text === 'All other SKUs'),
+        h = c.legend.legendHitBoxes[i], r = c.canvas.getBoundingClientRect(); return { x: r.left + h.left + h.width / 2, y: r.top + h.top + h.height / 2 }; });
+      const l = await layout('side-right');
+      await page.mouse.click(at.x, at.y); await page.waitForTimeout(1200);
+      d = await drawn('side-right');
+      ok(at.x - (await page.evaluate(() => document.getElementById('side-right-canvas').getBoundingClientRect().left)) > l.x + l.r
+         && !d.wedges.some(w => w.label === 'All other SKUs'),
+        '47. ... its legend entries where they are drawn: clicking "All other SKUs" there hides it', { click: at, pieRight: l.x + l.r });
+    }
 
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
     ok(errors.length === 0, '33. no JavaScript errors', errors);
